@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import types
+from unittest.mock import Mock
 
 import pytest
 
@@ -189,3 +190,68 @@ class TestMacosBackend:
     def test_check_deps_is_empty(self, monkeypatch):
         _install_fake_clipboard_and_keyboard(monkeypatch)
         assert mac_backend.check_deps("paste") == []
+
+
+def test_linux_failed_paste_raises_and_restores_own_clipboard(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(linux_backend.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(linux_backend, "detect_active_window_class", lambda: "editor")
+    values = {"clipboard": b"original", "primary": b"selection"}
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "xdotool":
+            assert kwargs["check"] is True
+            raise subprocess.CalledProcessError(1, cmd)
+        selection = cmd[2]
+        if "-o" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, values[selection])
+        values[selection] = kwargs["input"]
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(linux_backend.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        linux_backend.inject_via_paste("hello")
+    assert values["clipboard"] == b"original"
+    assert values["primary"] == b"selection"
+
+
+def test_linux_type_handles_leading_options_as_text(monkeypatch):
+    run = Mock()
+    monkeypatch.setattr(linux_backend.subprocess, "run", run)
+    linux_backend.inject_via_type("--help")
+    assert run.call_args.args[0][-2:] == ["--", "--help"]
+    assert run.call_args.kwargs["check"] is True
+
+
+def test_invalid_combo_does_not_touch_clipboard(monkeypatch):
+    state = _install_fake_clipboard_and_keyboard(monkeypatch)
+    with pytest.raises(ValueError, match="主键"):
+        win_backend.inject_via_paste("hello", "ctrl+shift")
+    assert state["copies"] == []
+    assert state["pressed"] == []
+
+
+def test_failed_main_key_releases_modifiers_and_restores_clipboard(monkeypatch):
+    from core.inject import _pynput_common
+
+    state = _install_fake_clipboard_and_keyboard(monkeypatch)
+    monkeypatch.setattr(_pynput_common.time, "sleep", lambda seconds: None)
+    clipboard = {"text": "original"}
+    sys.modules["pyperclip"].paste = lambda: clipboard["text"]
+    sys.modules["pyperclip"].copy = lambda text: clipboard.update(text=text)
+
+    class Controller:
+        def press(self, key):
+            if key == "v":
+                raise RuntimeError("key rejected")
+            state["pressed"].append(("press", key))
+
+        def release(self, key):
+            state["pressed"].append(("release", key))
+
+    sys.modules["pynput.keyboard"].Controller = Controller
+    with pytest.raises(RuntimeError, match="key rejected"):
+        win_backend.inject_via_paste("hello")
+    assert state["pressed"] == [("press", "KEY_CTRL"), ("release", "KEY_CTRL")]
+    assert clipboard["text"] == "original"

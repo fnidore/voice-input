@@ -45,7 +45,7 @@ def _soft_shadow(
     mic: Image.Image,
     radius: int = 30,
     gain: float = 0.45,
-    tint: tuple[int, int, int] = (30, 58, 138),
+    tint: tuple[int, int, int] = (12, 55, 46),
     dy: int = 16,
 ) -> Image.Image:
     """用麦克风层 alpha 做柔和深蓝投影（轻微下移），替代旧版霓虹辉光。"""

@@ -1,6 +1,8 @@
 # ===== 语音识别 =====
 funasr>=1.1.0
 modelscope>=1.20.0
+# Qwen3-ASR 原生接口；5.20.2 已验证支持本项目的 Python 3.10。
+transformers==5.20.2
 
 # ===== 录音 =====
 sounddevice>=0.4.6

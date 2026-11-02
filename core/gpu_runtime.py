@@ -121,6 +121,9 @@ def _platform_key() -> str | None:
 
 
 def files_for_platform() -> list[dict]:
+    # 清单内是 cp310/x86_64 二进制，不能装进其他 Python ABI 或 ARM 环境。
+    if sys.version_info[:2] != (3, 10) or platform.machine().lower() not in ("x86_64", "amd64"):
+        return []
     key = _platform_key()
     return _FILES.get(key, []) if key else []
 
@@ -170,7 +173,7 @@ class _ExternalRuntimeFinder(importlib.abc.MetaPathFinder):
 
 def activate() -> bool:
     """启动期调用（必须在任何 torch import 之前）：插队加载 GPU 运行时。"""
-    if not is_installed():
+    if not files_for_platform() or not is_installed():
         return False
     if not (GPU_RUNTIME_DIR / "torch").is_dir():
         logger.warning("gpu runtime state ok but torch dir missing, skip activate")
@@ -205,6 +208,8 @@ def _download_one(info: dict, dest: Path, base_done: int, total: int,
     last_err: Exception | None = None
     for url in _candidate_urls(info):
         try:
+            if cancel and cancel():
+                raise InterruptedError("用户取消")
             pos = tmp.stat().st_size if tmp.exists() else 0
             if pos >= info["size"]:
                 tmp.unlink()  # 异常残留，重下
@@ -212,18 +217,26 @@ def _download_one(info: dict, dest: Path, base_done: int, total: int,
             req = urllib.request.Request(url, headers={"User-Agent": "voice-input"})
             if pos:
                 req.add_header("Range", f"bytes={pos}-")
-            with urllib.request.urlopen(req, timeout=60) as r, \
-                    open(tmp, "ab" if pos else "wb") as f:
-                while True:
-                    if cancel and cancel():
-                        raise InterruptedError("用户取消")
-                    chunk = r.read(1 << 20)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    pos += len(chunk)
-                    if progress_cb:
-                        progress_cb(base_done + pos, total, info["name"])
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if pos:
+                    # 镜像忽略 Range 返回完整文件时，必须覆盖旧片段。
+                    if r.status == 200:
+                        pos = 0
+                    elif r.status != 206 or not r.headers.get("Content-Range", "").startswith(
+                        f"bytes {pos}-"
+                    ):
+                        raise OSError("服务器返回了不匹配的续传范围")
+                with open(tmp, "ab" if pos else "wb") as f:
+                    while True:
+                        if cancel and cancel():
+                            raise InterruptedError("用户取消")
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        pos += len(chunk)
+                        if progress_cb:
+                            progress_cb(base_done + pos, total, info["name"])
             if tmp.stat().st_size != info["size"]:
                 raise OSError(f"大小不符 {tmp.stat().st_size} != {info['size']}")
             sha = _sha256_of(tmp)

@@ -6,6 +6,7 @@ import logging
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from enum import Enum
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -73,6 +74,10 @@ class TrayApp(QObject):
     levelChanged = Signal(float)
     stateChanged = Signal(object)   # State
     recognized = Signal(object)     # HistoryItem
+    hotkeyPressed = Signal()
+    hotkeyReleased = Signal()
+    modelLoaded = Signal(str)
+    processingFinished = Signal(object, str)
 
     def __init__(
         self,
@@ -89,10 +94,24 @@ class TrayApp(QObject):
                                      custom_model_path=config.custom_model_path)
         self.recorder: Recorder | None = None
         self.hotkey = HotkeyListener(
-            on_press=self._on_hotkey_press,
-            on_release=self._on_hotkey_release,
+            on_press=self.hotkeyPressed.emit,
+            on_release=self.hotkeyReleased.emit,
         )
         self.state = State.INIT
+        self._paused = False
+        self._loading = False
+        self._processing = False
+        self._closing = False
+        self._model_ready = False
+        self._reload_pending = False
+        self._cancel_injection = threading.Event()
+        self._recording_config: Config | None = None
+        # 所有状态切换与 QWidget 操作均由 Qt 主线程执行。
+        self.hotkeyPressed.connect(self._on_hotkey_press, Qt.QueuedConnection)
+        self.hotkeyReleased.connect(self._on_hotkey_release, Qt.QueuedConnection)
+        self.modelLoaded.connect(self._on_model_loaded)
+        self.processingFinished.connect(self._on_processing_finished)
+        self.app.aboutToQuit.connect(self._cleanup)
 
         # 根据托盘可用性选择 UI backend（两者接口一致）
         if use_floating:
@@ -120,7 +139,7 @@ class TrayApp(QObject):
         self.stateChanged.connect(self._on_state_changed)
 
     # ---------- 启动 ----------
-    def start(self) -> None:
+    def start(self) -> bool:
         missing = check_deps(self.config.input_method)
         if missing:
             themed_msgbox(
@@ -128,36 +147,62 @@ class TrayApp(QObject):
                 "缺少系统依赖",
                 f"缺少: {', '.join(missing)}\n请先运行: sudo apt install -y {' '.join(missing)}",
             )
-            self.app.quit()
-            return
+            return False
         self.tray.show()
         # 模型加载放后台
-        threading.Thread(target=self._load_model_async, daemon=True).start()
+        self._reload_model()
+        return True
 
     def _load_model_async(self) -> None:
-        self._set_state(State.INIT)
-        self.tray.setToolTip("Voice Input · 加载模型中...")
         try:
             self.recognizer.load()
         except Exception as e:
             logger.exception("model load failed")
-            self._set_state(State.ERROR)
-            self.tray.setToolTip(f"Voice Input · 模型加载失败: {e}")
-            # 用 notify-send 而不是 tray.showMessage（避免 GNOME AppIndicator
-            # 把托盘图标替换成蓝色感叹号 fallback）
-            _notify("模型加载失败", str(e), critical=True)
+            self.modelLoaded.emit(str(e) or type(e).__name__)
             return
-        self.hotkey.set_hotkey(self.config.hotkey)
-        self.hotkey.start()
-        self.hud.set_hotkey_label(self.hotkey.description)
-        self._set_state(State.IDLE)
-        self.tray.setToolTip(
-            f"Voice Input · 待机（按住 {self.hotkey.description} 说话）"
-        )
-        _notify(
-            "Voice Input 就绪",
-            f"按住 [{self.hotkey.description}] 说话",
-        )
+        self.modelLoaded.emit("")
+
+    def _on_model_loaded(self, error: str) -> None:
+        self._loading = False
+        if self._closing:
+            return
+        self._model_ready = not error
+        if error:
+            self.tray.setToolTip(f"Voice Input · 模型加载失败: {error}")
+            _notify("模型加载失败", error, critical=True)
+        self._restore_state()
+        if not error and self.state == State.IDLE:
+            _notify("Voice Input 就绪", f"按住 [{self.hotkey.description}] 说话")
+
+    def _restore_state(self) -> None:
+        """任务完成后保留暂停意图，并在空闲时应用待加载的模型配置。"""
+        if self._closing:
+            return
+        if self.recorder is not None:
+            self._set_state(State.RECORDING)
+            return
+        if self._reload_pending and not self._loading and not self._processing:
+            self._reload_model()
+            return
+        if self._paused:
+            self._set_state(State.PAUSED)
+        elif self._loading:
+            self._set_state(State.INIT)
+        elif not self._model_ready:
+            self._set_state(State.ERROR)
+        elif self._processing:
+            self._set_state(State.PROCESSING)
+        else:
+            try:
+                self.hotkey.set_hotkey(self.config.hotkey)
+                self.hotkey.start()
+            except Exception as e:
+                logger.exception("hotkey start failed")
+                self._set_state(State.ERROR)
+                _notify("快捷键监听失败", str(e), critical=True)
+                return
+            self.hud.set_hotkey_label(self.hotkey.description)
+            self._set_state(State.IDLE)
 
     # ---------- 菜单 ----------
     def _build_menu(self) -> None:
@@ -186,11 +231,7 @@ class TrayApp(QObject):
 
     def _on_tray_activated(self, reason) -> None:
         # 兼容 QSystemTrayIcon.ActivationReason 和 FloatingStatusWindow 的 IntEnum
-        double_click_values = (
-            int(QSystemTrayIcon.DoubleClick),
-            int(ActivationReason.DoubleClick),
-        )
-        if int(reason) in double_click_values:
+        if reason == QSystemTrayIcon.DoubleClick or reason == ActivationReason.DoubleClick:
             self.show_settings()
 
     def show_settings(self) -> None:
@@ -205,22 +246,34 @@ class TrayApp(QObject):
         self.settings_window.activateWindow()
 
     def _toggle_pause(self, checked: bool) -> None:
+        self._paused = checked
         if checked:
             self.hotkey.stop()
-            self._set_state(State.PAUSED)
+            # 暂停丢弃当前录音；尚未下发的识别文字也不再注入。
+            self._cancel_injection.set()
+            if self.recorder is not None:
+                self.recorder.stop()
+                self.recorder = None
+                self._recording_config = None
             self.act_pause.setText("继续监听")
         else:
-            self.hotkey.set_hotkey(self.config.hotkey)
-            self.hotkey.start()
-            self._set_state(State.IDLE)
             self.act_pause.setText("暂停监听")
+        self._restore_state()
 
     def _reload_model(self) -> None:
-        if self.state == State.PROCESSING:
-            themed_msgbox("warning", "稍等", "正在识别，等一下再重载。")
+        if self._closing:
             return
+        if self._loading or self._processing or self.recorder is not None:
+            self._reload_pending = True
+            return
+        self._reload_pending = False
+        self._loading = True
+        self._model_ready = False
+        self.hotkey.stop()
         self.recognizer = Recognizer(preset_key=self.config.model_preset, device=self.config.model_device,
                                      custom_model_path=self.config.custom_model_path)
+        self._set_state(State.PAUSED if self._paused else State.INIT)
+        self.tray.setToolTip("Voice Input · 加载模型中...")
         threading.Thread(target=self._load_model_async, daemon=True).start()
 
     def _toggle_autostart(self, enabled: bool) -> None:
@@ -232,28 +285,53 @@ class TrayApp(QObject):
                 "已启用（登录后自动启动）" if enabled else "已禁用",
             )
         except Exception as e:
+            # 系统没有应用自启变更，恢复显示和配置，允许用户修正后重试。
+            self.config.autostart_enabled = not enabled
+            if self.settings_window is not None:
+                self.settings_window.chk_autostart.setChecked(not enabled)
+            try:
+                self.config.save()
+            except OSError:
+                logger.exception("failed to persist reverted autostart preference")
             themed_msgbox("critical", "自启配置失败", str(e))
 
     def _apply_config(self, cfg: Config) -> None:
-        # 在线更新部分配置
-        if cfg.hotkey != self.hotkey.description:
+        old = self.config
+        self.config = cfg
+        # 当前录音仍用启动时的配置，快捷键在松开旧按键后才切换。
+        if self.recorder is None:
             self.hotkey.set_hotkey(cfg.hotkey)
         self.hud.set_hotkey_label(self.hotkey.description)
-        self.tray.setToolTip(
-            f"Voice Input · 待机（按住 {self.hotkey.description} 说话）"
-        )
+        self._update_hud(self.state)
+        if (old.model_preset, old.model_device, old.custom_model_path) != (
+            cfg.model_preset, cfg.model_device, cfg.custom_model_path
+        ):
+            self._reload_model()
 
     def quit(self) -> None:
+        self._cleanup()
+        self.app.quit()
+
+    def _cleanup(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._cancel_injection.set()
         try:
             self.hotkey.stop()
         except Exception:
-            pass
+            logger.exception("hotkey shutdown failed")
         if self.recorder is not None:
             try:
                 self.recorder.stop()
             except Exception:
-                pass
-        self.app.quit()
+                logger.exception("recorder shutdown failed")
+            self.recorder = None
+        if self.settings_window is not None:
+            self.settings_window._stop_test_mic()
+            self.settings_window.hotkey_btn._stop_capture()
+        self.hud.hide()
+        self.tray.hide()
 
     # ---------- 录音浮窗 ----------
     def _update_hud(self, s: State) -> None:
@@ -283,11 +361,14 @@ class TrayApp(QObject):
         text, ico = labels.get(s, ("状态: ?", icon_idle()))
         self.act_state.setText(text)
         self.tray.setIcon(ico)
+        self.tray.setToolTip(f"Voice Input · {text}（快捷键 {self.config.hotkey}）")
 
     # ---------- 快捷键 -> 录音 ----------
     def _on_hotkey_press(self) -> None:
-        if self.state not in (State.IDLE,):
+        if self._closing or self.state != State.IDLE:
             return
+        self._recording_config = replace(self.config)
+        self._cancel_injection.clear()
         self.recorder = Recorder(
             sample_rate=self.config.sample_rate,
             input_device=self.config.input_device_index,
@@ -297,7 +378,7 @@ class TrayApp(QObject):
             logger.error("recorder failed to start")
             self.recorder = None
             self._set_state(State.ERROR)
-            QTimer.singleShot(2000, lambda: self._set_state(State.IDLE))
+            QTimer.singleShot(2000, self._restore_state)
             return
         self._set_state(State.RECORDING)
         if self.config.play_sound:
@@ -310,49 +391,55 @@ class TrayApp(QObject):
             return
         audio = self.recorder.stop()
         self.recorder = None
-        if self.config.play_sound:
-            sound.play_stop(self.config.sound_volume)
+        cfg = self._recording_config
+        self._recording_config = None
+        if cfg.play_sound:
+            sound.play_stop(cfg.sound_volume)
 
         if audio is None or len(audio) == 0:
-            self._set_state(State.IDLE)
+            self._restore_state()
             return
-        duration = len(audio) / self.config.sample_rate
+        duration = len(audio) / cfg.sample_rate
         if duration < 0.25:
             logger.info("audio too short: %.2fs, skip", duration)
-            self._set_state(State.IDLE)
+            self._restore_state()
             return
 
+        self._processing = True
         self._set_state(State.PROCESSING)
         threading.Thread(
             target=self._recognize_and_inject,
-            args=(audio,),
+            args=(audio, cfg),
             daemon=True,
         ).start()
 
-    def _recognize_and_inject(self, audio) -> None:
+    def _recognize_and_inject(self, audio, cfg: Config) -> None:
+        item = None
+        error = ""
         try:
             res = self.recognizer.recognize(
                 audio,
-                language=self.config.language,
-                hotwords=self.config.hotwords,
-                sample_rate=self.config.sample_rate,
+                language=cfg.language,
+                hotwords=cfg.hotwords,
+                sample_rate=cfg.sample_rate,
             )
             if res is None or not res.text:
                 logger.info("empty recognition result")
-                self._set_state(State.IDLE)
                 return
             logger.info(
                 "recognized [%.2fs RTF=%.2f]: %r", res.duration, res.rtf, res.text
             )
             # 注入文字
             time.sleep(0.05)
-            if self.config.input_method == "type":
+            if self._cancel_injection.is_set():
+                return
+            if cfg.input_method == "type":
                 inject_via_type(res.text)
             else:
                 inject_via_paste(
                     res.text,
-                    paste_key=self.config.paste_key,
-                    terminal_paste_key=self.config.terminal_paste_key,
+                    paste_key=cfg.paste_key,
+                    terminal_paste_key=cfg.terminal_paste_key,
                 )
             # 记录历史
             item = HistoryItem(
@@ -360,12 +447,28 @@ class TrayApp(QObject):
                 duration=res.duration,
                 rtf=res.rtf,
                 ts=time.time(),
-                language=self.config.language,
+                language=cfg.language,
             )
-            self.history.add(item)
-            self.recognized.emit(item)
+        except Exception as e:
+            error = str(e) or type(e).__name__
+            logger.exception("recognition or text injection failed")
         finally:
-            self._set_state(State.IDLE)
+            self.processingFinished.emit(item, error)
+
+    def _on_processing_finished(self, item: HistoryItem | None, error: str) -> None:
+        self._processing = False
+        if self._closing:
+            return
+        if item is not None:
+            self.history.add(item)
+        if error:
+            _notify("识别或文字输入失败", error, critical=True)
+        self._restore_state()
+        if error and not self._paused and not self._loading:
+            self._set_state(State.ERROR)
+            QTimer.singleShot(2000, self._restore_state)
+        elif item is not None and not self._cancel_injection.is_set():
+            self.recognized.emit(item)
 
     def _on_recognized(self, item: HistoryItem) -> None:
         # 在托盘 tooltip 显示最近一句（截断）

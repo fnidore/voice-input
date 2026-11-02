@@ -72,7 +72,7 @@ def main() -> int:
 
     lock = acquire_single_instance_lock()
     if lock is None:
-        QApplication(sys.argv)
+        app = QApplication(sys.argv)
         QMessageBox.warning(None, "已在运行", "Voice Input 已经在运行了。\n请到系统托盘查看。")
         return 1
 
@@ -102,7 +102,10 @@ def main() -> int:
     # 启动托盘 / 浮动窗口应用
     from gui.tray_app import TrayApp  # 延迟 import 减少冷启动
     tray = TrayApp(app, cfg, use_floating=not tray_available)
-    tray.start()
+    if not tray.start():
+        # 事件循环尚未启动，此时调用 quit() 不会阻止后续 exec()。
+        tray._cleanup()
+        return 1
 
     return app.exec()
 

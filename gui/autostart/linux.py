@@ -61,20 +61,24 @@ def install_service() -> None:
     service_dir = _service_dir()
     service_dir.mkdir(parents=True, exist_ok=True)
     _service_file().write_text(_service_unit_content(), encoding="utf-8")
-    _systemctl_user("daemon-reload")
+    r = _systemctl_user("daemon-reload")
+    if r.returncode != 0:
+        raise RuntimeError(f"daemon-reload failed: {r.stderr.strip()}")
     logger.info("service unit written: %s", _service_file())
 
 
 def enable_service() -> None:
     install_service()
-    r = _systemctl_user("enable", "--now", SERVICE_NAME)
+    # GUI 只改变下次登录的启动策略，不启动第二个实例。
+    r = _systemctl_user("enable", SERVICE_NAME)
     if r.returncode != 0:
         raise RuntimeError(f"enable failed: {r.stderr.strip()}")
-    logger.info("service enabled and started")
+    logger.info("service enabled for next login")
 
 
 def disable_service() -> None:
-    r = _systemctl_user("disable", "--now", SERVICE_NAME)
+    # 当前应用可能就是该服务，禁用自启不能把自己停止。
+    r = _systemctl_user("disable", SERVICE_NAME)
     if r.returncode != 0:
         # 服务没装也不算错
         if "does not exist" in r.stderr.lower() or "not loaded" in r.stderr.lower():

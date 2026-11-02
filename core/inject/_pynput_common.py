@@ -46,7 +46,13 @@ def _parse_combo(combo: str, Key):
         if token in _MODIFIER_ALIASES:
             modifiers.append(getattr(Key, _MODIFIER_ALIASES[token]))
         else:
+            if main is not None:
+                raise ValueError("粘贴快捷键只能包含一个主键")
             main = _resolve_main_key(raw, Key)
+            if len(raw.strip()) != 1 and not hasattr(Key, token):
+                raise ValueError(f"无法识别粘贴按键: {raw}")
+    if main is None:
+        raise ValueError("粘贴快捷键缺少主键")
     return modifiers, main
 
 
@@ -60,6 +66,9 @@ def clipboard_paste(text: str, combo: str = "ctrl+v") -> None:
 
     import pyperclip
     from pynput.keyboard import Controller, Key
+
+    # 先校验组合键，错误配置不能改动剪贴板或留下按住的修饰键。
+    modifiers, main = _parse_combo(combo, Key)
 
     try:
         original = pyperclip.paste()
@@ -75,22 +84,29 @@ def clipboard_paste(text: str, combo: str = "ctrl+v") -> None:
 
     time.sleep(0.06)
 
-    modifiers, main = _parse_combo(combo, Key)
     keyboard = Controller()
-    for m in modifiers:
-        keyboard.press(m)
-    if main is not None:
-        keyboard.press(main)
-        keyboard.release(main)
-    for m in reversed(modifiers):
-        keyboard.release(m)
-
-    time.sleep(_PASTE_SETTLE_SECONDS)
-
+    pressed = []
     try:
-        pyperclip.copy(original)
-    except Exception:
-        pass
+        for m in modifiers:
+            keyboard.press(m)
+            pressed.append(m)
+        keyboard.press(main)
+        pressed.append(main)
+        keyboard.release(main)
+        pressed.pop()
+    finally:
+        # 任意按键失败仍逐个释放已按下的键，避免 Ctrl/Shift 卡住。
+        for key in reversed(pressed):
+            try:
+                keyboard.release(key)
+            except Exception:
+                logger.exception("release paste key failed: %s", key)
+        time.sleep(_PASTE_SETTLE_SECONDS)
+        try:
+            if pyperclip.paste() == text:
+                pyperclip.copy(original)
+        except Exception:
+            logger.exception("restore clipboard failed")
 
 
 def type_text(text: str) -> None:

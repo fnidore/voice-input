@@ -6,7 +6,7 @@
 
 <p align="center">
   按住快捷键说话，松开就把识别结果打到当前光标位置 · 中英文混说、自动加标点<br>
-  SenseVoice 推理 + PySide6 托盘 GUI · 主攻 Linux/X11，并提供 Windows / macOS 原生安装包
+  Qwen3-ASR / SenseVoice 本地推理 + PySide6 托盘 GUI · 主攻 Linux/X11
 </p>
 
 <p align="center">
@@ -21,17 +21,18 @@
 ## ✨ 特性
 
 - 🎤 **按住说话，松开即输入** —— push-to-talk，识别结果自动打到光标处
-- 🌏 **中英文混说 + 自动标点** —— SenseVoice 多语言识别
-- ⚡ **极快** —— RTX 5060 实测 RTF ~0.02（说 5 秒约 0.1s 出字）
-- 🖥️ **系统托盘 GUI** —— 三态图标 + 5 个 Tab 设置窗口
+- 🌏 **多模型识别** —— Qwen3-ASR 1.7B 支持多语种与热词上下文，SenseVoice 保留为轻快模式
+- ⚡ **本地 GPU 推理** —— RTX 5060 上，单条 5 秒样本热启动：Qwen3-ASR 约 0.24 秒，SenseVoice 约 0.06 秒；耗时随音频变化
+- 🖥️ **系统托盘 GUI** —— 青绿色声波图标、侧栏导航、暖白 / 深色主题
 - 💊 **录音胶囊浮窗** —— 聆听/识别/已粘贴实时状态，可按住拖到任意位置（自动记忆），不抢焦点
 - 📝 **识别历史 + 热词增强** —— 专有名词识别更准
 - 🚀 **开机自启 + 一键安装/卸载** —— `install.sh` / `uninstall.sh` 全自动
 
 ## 📸 界面预览
 
-> 截图待补充。运行后把托盘 + 设置窗口截图放到 `assets/` 目录，并在此处引用：
-> `![设置窗口](assets/settings.png)`
+![设置窗口](docs/previews/settings-light.png)
+
+[深色主题预览](docs/previews/settings-dark.png)
 
 ## 开发 / 测试环境（作者实测）
 
@@ -50,7 +51,8 @@ voice_input/
 │   ├── config.py          ← 配置 ~/.config/voice-input/config.json
 │   ├── logger.py          ← 日志 ~/.local/share/voice-input/logs/
 │   ├── audio.py           ← 录音 + 音量回调
-│   ├── recognizer.py      ← SenseVoice 推理 + 热词
+│   ├── recognizer.py      ← 多模型入口与 FunASR 推理
+│   ├── qwen_recognizer.py ← Qwen3-ASR 原生 Transformers 推理
 │   ├── inject.py          ← 剪贴板粘贴（自动适配终端）
 │   ├── hotkey.py          ← 全局快捷键
 │   ├── history.py         ← 识别历史 ~/.local/share/voice-input/history.json
@@ -151,16 +153,22 @@ bash install_macos.sh
 
 ## 🧠 模型切换与自定义
 
-设置 →「基础」→「识别模型」下拉，内置两个预设：
+保存设置后，模型/设备变更会在当前录音或识别结束后自动加载，麦克风变更从下次录音生效。
+暂停监听会结束并丢弃当前录音；正在识别时暂停，会取消尚未发出的文字输入。
+
+设置 →「基础」→「识别模型」下拉，内置三个预设：
 
 | 预设 | 适用 | 语言 | 热词 |
 |------|------|------|------|
-| **SenseVoice Small**（默认）| 中英日韩粤多语种、带情感事件、快 | 可选多语种 | 弱 |
+| **Qwen3-ASR 1.7B** | 准确率优先，建议 GPU | 多语种 / 自动检测 | 上下文提示 |
+| **SenseVoice Small**（新配置默认）| 中英日韩粤多语种、带情感事件、快 | 可选多语种 | 不传入热词 |
 | **Paraformer 中文**（SeACo）| 纯中文、标点干净、热词增强强 | 仅中文 | ✅ 强 |
 
-**模型下载位置**：首次选用某模型时自动联网下载到 `~/.cache/modelscope/hub/models/`（约 1GB）。
+**模型下载位置**：首次选用某模型时自动联网下载到 `~/.cache/modelscope/hub/models/`。Qwen3-ASR 约 4.1 GB，SenseVoice 约 1 GB；下载完成后可离线识别，录音不上传。
 
-**用自己的模型**：下拉选「📁 自定义模型」，在输入框填其一：
+Qwen3-ASR 使用官方原生 Transformers 后端，Python 3.10 环境固定 `transformers==5.20.2`。本机短句实测峰值张量显存约 3.85 GiB，长录音需要更多显存，建议 8 GB 显卡。超过 25 秒的录音会均分成不超过 25 秒的片段，段落边界可能影响连续词识别。热词是提示，不能保证每次命中。详见 [本次升级和实测记录](docs/model-ui-upgrade-2026-11-02.md)。
+
+**用自己的模型**：下拉选「自定义 FunASR 模型」，在输入框填其一：
 - **ModelScope 模型 ID**（如 `iic/xxx`）—— 自动从 [modelscope.cn](https://modelscope.cn) 下载
 - **本地模型目录绝对路径** —— 用已下载好的 FunASR 兼容模型（点「浏览…」选目录）
 
@@ -214,7 +222,7 @@ bash run.sh --input-device 5         # 用 5 号麦克风
 - **平台支持**：🐧 Linux/X11 是一等公民（功能完整、已真机验证）；🪟 Windows / 🍎 macOS 为跨平台支持，目前**实验性**，欢迎反馈。
 - **中文键盘输入**：原生安装包（打包版）里，设置窗口文本框**直接用键盘打中文受输入法插件限制**（fcitx5/ibus 的 Qt6 插件难随包分发），请**复制后 Ctrl+V 粘贴**。⚠️ 这**只影响设置框输入**，不影响核心功能——语音识别出的中文照常输出到任意应用。
 - **GPU 加速**：原生包内置 **CPU 版 PyTorch**（`cuda:0` 会自动回退 cpu）；N 卡用户在设置页「⚡ 启用 GPU 加速」一键下载 CUDA 运行时即可，无需源码安装。
-- **模型下载**：首次运行/切换模型会联网从 ModelScope 下载（约 1GB）到 `~/.cache/modelscope`。
+- **模型下载**：首次运行/切换模型会联网从 ModelScope 下载（SenseVoice 约 1 GB，Qwen3-ASR 约 4.1 GB）到 `~/.cache/modelscope`。
 
 ## 常见坑
 
@@ -294,3 +302,15 @@ rm -rf voice-input
 ## License
 
 [MIT](./LICENSE) © 2026 fnidore
+
+## 本地维护检查
+
+2026-11-02 的问题修复、测试结果和未验证边界见 [项目检查记录](docs/maintenance-audit-2026-11-02.md)。
+
+离线回归测试（不下载模型、不连接真实麦克风或桌面键盘）：
+
+```bash
+python -m pytest tests
+```
+
+测试环境需要 `pytest` 以及项目的 GUI/音频依赖；`tests/conftest.py` 会启用 Qt 离屏平台、pynput dummy 后端并隔离配置与缓存目录。

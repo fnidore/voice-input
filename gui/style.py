@@ -19,58 +19,57 @@ _UI_CACHE = Path(
     os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")
 ) / "voice-input" / "ui"
 
-# ---- 设计 token（对应 tokens.css）----
+# 浅色主题采用低亮度暖灰底，减少大面积纯白，文字保留清晰对比。
 LIGHT = {
-    "bg":            "#ffffff",
-    "surface":       "#ffffff",
-    "surface_2":     "#f6f7f9",
-    "surface_3":     "#eef0f3",
-    "inset":         "#f3f5f8",   # variant-b 画布
-    "text":          "#1b1e25",
-    "text_2":        "#5a6071",
-    "text_3":        "#99a0b0",
-    "border":        "#e8eaef",
-    "border_2":      "#dde0e7",
-    "accent":        "#5b8def",
-    "accent_press":  "#3f72db",
-    "accent_tint":   "rgba(91, 141, 239, 12%)",
-    "accent_tint_2": "rgba(91, 141, 239, 6%)",
-    "on_accent":     "#ffffff",
-    "win_border":    "rgba(24, 33, 56, 7%)",
-    "ok":            "#3aa67b",
-    "ok_tint":       "rgba(58, 166, 123, 14%)",
-    # 状态色（浅深共用，柔和调）
-    "rec":   "#ef6c54",
-    "proc":  "#e8a13a",
-    "done":  "#5b8def",
-    "error": "#e0584f",
-    "idle":  "#99a0b0",
+    'bg': '#dcded4',
+    'surface': '#e9e7dd',
+    'surface_2': '#d7ddd2',
+    'surface_3': '#cbd4c9',
+    'inset': '#dfe1d7',
+    'text': '#293d36',
+    'text_2': '#495d52',
+    'text_3': '#526359',
+    'border': '#cdd3c7',
+    'border_2': '#bcc8ba',
+    'accent': '#386d5e',
+    'accent_press': '#2b584c',
+    'accent_tint': 'rgba(56, 109, 94, 10%)',
+    'accent_tint_2': 'rgba(56, 109, 94, 5%)',
+    'on_accent': '#efeee6',
+    'win_border': 'rgba(28, 53, 49, 10%)',
+    'ok': '#386d5e',
+    'ok_tint': 'rgba(56, 109, 94, 10%)',
+    'rec': '#de745b',
+    'proc': '#b88639',
+    'done': '#386d5e',
+    'error': '#cc5858',
+    'idle': '#77938b',
 }
 
 DARK = {
-    "bg":            "#14161b",
-    "surface":       "#1a1d24",
-    "surface_2":     "#1f232c",
-    "surface_3":     "#262b35",
-    "inset":         "#15181e",
-    "text":          "#e8eaef",
-    "text_2":        "#9aa1b1",
-    "text_3":        "#646b7c",
-    "border":        "#2a2f3a",
-    "border_2":      "#333a47",
-    "accent":        "#6f97f2",
-    "accent_press":  "#5b86ec",
-    "accent_tint":   "rgba(111, 151, 242, 16%)",
-    "accent_tint_2": "rgba(111, 151, 242, 8%)",
-    "on_accent":     "#0f1115",
-    "win_border":    "rgba(255, 255, 255, 8%)",
-    "ok":            "#56c896",
-    "ok_tint":       "rgba(58, 166, 123, 14%)",
-    "rec":   "#ef6c54",
-    "proc":  "#e8a13a",
-    "done":  "#6f97f2",
-    "error": "#e0584f",
-    "idle":  "#646b7c",
+    'bg': '#101d1b',
+    'surface': '#172925',
+    'surface_2': '#1d322d',
+    'surface_3': '#29423a',
+    'inset': '#11211d',
+    'text': '#e9f1e9',
+    'text_2': '#b0c5b9',
+    'text_3': '#86a092',
+    'border': '#293f36',
+    'border_2': '#385447',
+    'accent': '#75c7ac',
+    'accent_press': '#9adac4',
+    'accent_tint': 'rgba(117, 199, 172, 12%)',
+    'accent_tint_2': 'rgba(117, 199, 172, 6%)',
+    'on_accent': '#102c24',
+    'win_border': 'rgba(225, 242, 231, 10%)',
+    'ok': '#75c7ac',
+    'ok_tint': 'rgba(117, 199, 172, 12%)',
+    'rec': '#ed997f',
+    'proc': '#deb56c',
+    'done': '#75c7ac',
+    'error': '#ec8f8f',
+    'idle': '#86a092',
 }
 
 # 托盘图标 / 旧模块兼容：恒浅色
@@ -130,7 +129,7 @@ QFrame#titlebar {{
     border-bottom: 1px solid {P['border']};
     border-top-left-radius: 16px; border-top-right-radius: 16px;
 }}
-QLabel#winTitle {{ font-size: 14px; font-weight: 600; color: {P['text']}; background: transparent; }}
+QLabel#winTitle {{ font-size: 16px; font-weight: 700; color: {P['text']}; background: transparent; }}
 
 /* 标题栏窗口按钮（最小化/关闭） */
 QPushButton[winBtn="true"] {{
@@ -151,7 +150,16 @@ QPushButton[themeBtn="true"] {{
 QPushButton[themeBtn="true"][on="true"] {{ background: {P['surface']}; }}
 
 /* ============ 顶部分段导航 ============ */
-QFrame#topnav {{ background: {P['surface']}; border-bottom: 1px solid {P['border']}; }}
+QFrame#topnav {{ background: {P['surface_2']}; border-right: 1px solid {P['border']}; border-bottom-left-radius: 16px; }}
+QFrame#pageIntro {{ background: {P['inset']}; }}
+QLabel[vi="brandCaption"] {{ font-size: 12px; color: {P['text_3']}; margin-left: 6px; }}
+QLabel[vi="navCaption"] {{ font-size: 11px; color: {P['text_3']}; padding-left: 13px; }}
+QLabel[vi="sidebarNote"] {{ font-size: 12px; color: {P['text_3']}; line-height: 1.8; padding: 12px 6px; }}
+QLabel[vi="pageTitle"] {{ font-size: 25px; font-weight: 700; color: {P['text']}; }}
+QLabel[vi="pageDescription"] {{ font-size: 12px; color: {P['text_2']}; }}
+QFrame#segSlot[navigation="true"] {{ background: transparent; border: none; }}
+QFrame#topnav QPushButton[navItem="true"] {{ text-align: left; padding: 13px 14px; border-radius: 10px; font-size: 13px; }}
+QFrame#topnav QPushButton[navItem="true"][segOn="true"] {{ background: {P['accent']}; color: {P['on_accent']}; }}
 QFrame#segSlot {{
     background: {P['surface_2']}; border: 1px solid {P['border']}; border-radius: 11px;
 }}
@@ -169,7 +177,7 @@ QWidget#pageCanvas {{ background: {P['inset']}; }}
 QFrame[vi="card"] {{
     background: {P['surface']}; border: 1px solid {P['border']}; border-radius: 16px;
 }}
-QLabel[vi="cardTitle"] {{ font-size: 14px; font-weight: 700; color: {P['text']}; background: transparent; }}
+QLabel[vi="cardTitle"] {{ font-size: 15px; font-weight: 700; color: {P['text']}; background: transparent; }}
 QLabel[vi="cardDesc"]  {{ font-size: 12px; color: {P['text_3']}; background: transparent; }}
 
 /* 字段 */
@@ -301,7 +309,7 @@ QLabel[vi="histText"] {{ font-size: 13px; color: {P['text']}; background: transp
 /* ============ 底栏 ============ */
 QFrame#footer {{
     background: {P['surface']}; border-top: 1px solid {P['border']};
-    border-bottom-left-radius: 16px; border-bottom-right-radius: 16px;
+    border-bottom-right-radius: 16px;
 }}
 
 /* ============ 滚动条 ============ */

@@ -1,19 +1,6 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-  <!-- 白色描边线性麦克风（与托盘图标 / 窗口品牌标同款几何） -->
-  <g fill="none" stroke="#ffffff" stroke-width="56"
-     stroke-linecap="round" stroke-linejoin="round">
-    <!-- 话筒头胶囊 -->
-    <rect x="404" y="228" width="216" height="374" rx="108"/>
-    <!-- 支架：两端竖线 + U 弧 -->
-    <path d="M306 446 v48 a206 206 0 0 0 412 0 v-48"/>
-    <!-- 底杆 + 底座 -->
-    <path d="M512 700 v118"/>
-    <path d="M396 830 h232"/>
-  </g>
-  <!-- 音格线（半透明，透出底色蓝） -->
-  <g stroke="#ffffff" stroke-opacity="0.55" stroke-width="26" stroke-linecap="round">
-    <line x1="452" y1="322" x2="572" y2="322"/>
-    <line x1="452" y1="378" x2="572" y2="378"/>
-    <line x1="452" y1="434" x2="572" y2="434"/>
+  <!-- 同一声波标识用于应用、托盘和设置窗口；保持小尺寸可辨认。 -->
+  <g fill="none" stroke="#ffffff" stroke-width="60" stroke-linecap="round">
+    <path d="M284 478v110 M398 366v334 M512 298v430 M626 414v204 M740 474v84"/>
   </g>
 </svg>

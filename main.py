@@ -17,6 +17,16 @@ import numpy as np
 import sounddevice as sd
 from pynput import keyboard
 
+from core.inject.linux import (
+    TERMINAL_CLASSES,
+    _xclip_set,
+    detect_active_window_class,
+    inject_via_paste,
+    inject_via_type,
+    is_terminal_window,
+)
+from core.recognizer import resolve_device
+
 # ---- 默认参数 ----
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -30,6 +40,7 @@ def load_model(device: str):
     """延迟导入 funasr，避免启动慢"""
     from funasr import AutoModel
 
+    device = resolve_device(device)
     print(f"[init] 加载 SenseVoiceSmall 到 {device} ...", flush=True)
     t0 = time.time()
     model = AutoModel(
@@ -50,105 +61,8 @@ def clean_text(raw: str) -> str:
 
 
 def type_text_xdotool(text: str):
-    """xdotool type 直接打字（中文快速输入容易丢字/乱序，仅作 fallback）"""
-    if not text:
-        return
-    subprocess.run(
-        ["xdotool", "type", "--delay", "12", "--clearmodifiers", text],
-        check=False,
-    )
-
-
-# 常见终端模拟器的 WM_CLASS（小写），需要用 Shift+Ctrl+V 粘贴
-TERMINAL_CLASSES = {
-    # 传统 X11 终端（class 名通常含 "term"，兜底也能匹配）
-    "gnome-terminal", "gnome-terminal-server",
-    "xterm", "uxterm",
-    "konsole",
-    "alacritty",
-    "kitty",
-    "terminator",
-    "tilix",
-    "wezterm", "org.wezfurlong.wezterm",
-    "xfce4-terminal",
-    "deepin-terminal",
-    "tilda", "guake",
-    "qterminal",
-    "warp-terminal",
-    "io.elementary.terminal",
-    # Electron / Web 技术栈终端（class 名不带 "term"，必须显式白名单）
-    "tabby",
-    "hyper",
-    "extraterm",
-    "rio",
-}
-
-
-_WM_CLASS_RE = re.compile(r'"([^"]+)"')
-
-
-def detect_active_window_class() -> str:
-    """返回当前焦点窗口的 WM_CLASS（小写），失败返回空串
-    优先用 xdotool getwindowclassname（新版本），不行用 xprop 兜底。
-    """
-    # 方案 A: xdotool getwindowclassname（新版本才有）
-    try:
-        r = subprocess.run(
-            ["xdotool", "getactivewindow", "getwindowclassname"],
-            capture_output=True,
-            text=True,
-            timeout=1,
-        )
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip().lower()
-    except Exception:
-        pass
-
-    # 方案 B: xprop（几乎所有 X11 系统都有）
-    try:
-        wid = subprocess.run(
-            ["xdotool", "getactivewindow"],
-            capture_output=True,
-            text=True,
-            timeout=1,
-        ).stdout.strip()
-        if not wid:
-            return ""
-        r = subprocess.run(
-            ["xprop", "-id", wid, "WM_CLASS"],
-            capture_output=True,
-            text=True,
-            timeout=1,
-        )
-        # 形如: WM_CLASS(STRING) = "gnome-terminal-server", "Gnome-terminal"
-        # 取等号后面最后一个引号串（一般是 class name）
-        if "=" in r.stdout:
-            vals = _WM_CLASS_RE.findall(r.stdout.split("=", 1)[1])
-            if vals:
-                return vals[-1].lower()
-    except Exception:
-        pass
-
-    return ""
-
-
-def is_terminal_window() -> bool:
-    cls = detect_active_window_class()
-    if not cls:
-        return False
-    if cls in TERMINAL_CLASSES:
-        return True
-    # 兜底：class 名含 "term" 的几乎都是终端
-    return "term" in cls
-
-
-def _xclip_set(selection: str, data: bytes):
-    subprocess.run(
-        ["xclip", "-selection", selection],
-        input=data,
-        timeout=2,
-        check=False,
-    )
+    """CLI 与 GUI 共用文字注入实现，统一失败检查。"""
+    inject_via_type(text)
 
 
 def type_text_paste(
@@ -157,56 +71,12 @@ def type_text_paste(
     terminal_paste_key: str = "ctrl+shift+v",
     verbose: bool = True,
 ):
-    """剪贴板 + 粘贴快捷键（中文最稳，自动适配终端）
-
-    同时写入 CLIPBOARD 和 PRIMARY 两个 selection，兼容性最好：
-      - Ctrl+V / Ctrl+Shift+V 用 CLIPBOARD
-      - Shift+Insert 用 PRIMARY
-    """
+    """保留 CLI 接口，剪贴板恢复和异常处理统一交给核心模块。"""
     if not text:
         return
-
-    # 1. 备份当前剪贴板（粘贴完恢复，不污染用户剪贴板）
-    try:
-        orig_clip = subprocess.run(
-            ["xclip", "-selection", "clipboard", "-o"],
-            capture_output=True,
-            timeout=1,
-        ).stdout
-    except Exception:
-        orig_clip = b""
-
-    # 2. 写入 CLIPBOARD + PRIMARY（覆盖更多粘贴键场景）
-    try:
-        _xclip_set("clipboard", text.encode("utf-8"))
-        _xclip_set("primary", text.encode("utf-8"))
-    except Exception as e:
-        print(f"[err] 写剪贴板失败: {e}，回退到 xdotool type", flush=True)
-        type_text_xdotool(text)
-        return
-
-    # 3. 等剪贴板生效
-    time.sleep(0.06)
-
-    # 4. 检测焦点窗口，决定粘贴键
-    cls = detect_active_window_class()
-    in_term = bool(cls) and (cls in TERMINAL_CLASSES or "term" in cls)
-    chosen_key = terminal_paste_key if in_term else paste_key
-
     if verbose:
-        print(
-            f"[paste] active_class={cls!r}  is_terminal={in_term}  key={chosen_key}",
-            flush=True,
-        )
-
-    subprocess.run(
-        ["xdotool", "key", "--clearmodifiers", chosen_key],
-        check=False,
-    )
-
-    # 5. 等粘贴动作完成再恢复原剪贴板
-    time.sleep(0.25)
-    _xclip_set("clipboard", orig_clip)
+        print("[paste] 正在向当前窗口发送粘贴快捷键", flush=True)
+    inject_via_paste(text, paste_key, terminal_paste_key)
 
 
 def parse_hotkey(spec: str):
@@ -300,6 +170,12 @@ class VoiceInput:
                 self.stream.start()
             except Exception as e:
                 self.recording = False
+                if self.stream is not None:
+                    try:
+                        self.stream.close()
+                    except Exception as close_error:
+                        print(f"[warn] 清理麦克风失败: {close_error}", flush=True)
+                    self.stream = None
                 print(f"[err] 打开麦克风失败: {e}", flush=True)
                 return
             print("\n🎙️  录音中... (松开停止)", flush=True)
@@ -317,8 +193,10 @@ class VoiceInput:
 
         try:
             if stream is not None:
-                stream.stop()
-                stream.close()
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
         except Exception as e:
             print(f"[warn] 关闭麦克风失败: {e}", flush=True)
 

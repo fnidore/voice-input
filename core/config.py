@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
-from dataclasses import asdict, dataclass, field
+import tempfile
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -15,6 +17,24 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "voice-input"
 LOG_DIR = DATA_DIR / "logs"
 HISTORY_FILE = DATA_DIR / "history.json"
+
+
+def write_json_atomic(target: Path, data) -> None:
+    """同目录写临时文件再替换，避免中断保存时截断原文件。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(data, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 @dataclass
@@ -53,12 +73,34 @@ class Config:
 
     def save(self, path: Path | None = None) -> None:
         target = path or CONFIG_FILE
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(asdict(self), indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        self.validate()
+        write_json_atomic(target, asdict(self))
         logger.info("config saved to %s", target)
+
+    def validate(self) -> None:
+        """配置文件属于外部输入，拒绝会破坏录音与界面的类型或范围。"""
+        defaults = asdict(Config())
+        for name, value in asdict(self).items():
+            default = defaults[name]
+            if name == "input_device_index":
+                if value is not None and (type(value) is not int or value < 0):
+                    raise ValueError("input_device_index 必须为非负整数或 null")
+            elif name == "sound_volume":
+                if (
+                    type(value) not in (int, float)
+                    or not math.isfinite(value)
+                    or not 0 <= value <= 1
+                ):
+                    raise ValueError("sound_volume 必须在 0 到 1 之间")
+            elif type(value) is not type(default):
+                raise ValueError(f"配置字段 {name} 类型错误")
+        if self.sample_rate <= 0 or self.history_max < 0:
+            raise ValueError("sample_rate 必须大于 0，history_max 不能小于 0")
+        if self.input_method not in ("paste", "type"):
+            raise ValueError("input_method 必须为 paste 或 type")
+        for name in ("hotkey", "model_device", "paste_key", "terminal_paste_key"):
+            if not getattr(self, name).strip():
+                raise ValueError(f"配置字段 {name} 不能为空")
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -70,16 +112,19 @@ class Config:
             return cfg
         try:
             data = json.loads(target.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
+            if not isinstance(data, dict):
+                raise ValueError("配置文件顶层必须是 JSON 对象")
+            # 忽略新版配置中的未知字段，缺失字段继续使用 dataclass 默认值。
+            known = cls.__dataclass_fields__
+            cfg = cls(**{k: v for k, v in data.items() if k in known})
+            cfg.validate()
+            return cfg
+        except ValueError as e:
             logger.error("bad config (%s), backing up and using defaults", e)
             target.rename(target.with_suffix(".bad"))
             cfg = cls()
             cfg.save(target)
             return cfg
-        # 用 dataclass 默认值兜底未知字段
-        known = {f.name for f in cls.__dataclass_fields__.values()}
-        cleaned = {k: v for k, v in data.items() if k in known}
-        return cls(**{**asdict(cls()), **cleaned})
 
 
 def ensure_dirs() -> None:

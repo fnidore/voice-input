@@ -38,6 +38,7 @@ for pkg in ("funasr", "modelscope", "sounddevice", "pynput", "pyperclip"):
         print(f"[spec] collect_all({pkg}) skipped: {exc}")
 
 hiddenimports += collect_submodules("funasr")
+hiddenimports += collect_submodules("transformers.models.qwen3_asr")
 hiddenimports += ["sounddevice", "numpy", "core", "gui"]
 
 # pynput 在 Linux 通过 python-xlib (Xlib) 访问 X11，属运行时动态导入，

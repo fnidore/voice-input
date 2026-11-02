@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QPushButton
 from pynput import keyboard
 
@@ -17,6 +17,7 @@ class HotkeyCaptureButton(QPushButton):
     """
 
     captured = Signal(str)   # 捕获到的 spec
+    _captureFinished = Signal(str)
 
     def __init__(self, initial_spec: str = "f4", parent=None) -> None:
         super().__init__(parent)
@@ -25,6 +26,7 @@ class HotkeyCaptureButton(QPushButton):
         self._listener: keyboard.Listener | None = None
         self._update_label()
         self.clicked.connect(self._start_capture)
+        self._captureFinished.connect(self._finish_capture, Qt.QueuedConnection)
 
     def spec(self) -> str:
         return self._spec
@@ -57,7 +59,7 @@ class HotkeyCaptureButton(QPushButton):
     def _on_press(self, key) -> bool:
         # Esc 取消
         if key == keyboard.Key.esc:
-            self._stop_capture()
+            self._captureFinished.emit("")
             return False
 
         spec: str
@@ -71,7 +73,14 @@ class HotkeyCaptureButton(QPushButton):
                 vk = getattr(key, "vk", None)
                 spec = f"vk:{vk}" if vk else "f4"
 
-        self._spec = spec
-        self.captured.emit(spec)
-        self._stop_capture()
+        self._captureFinished.emit(spec)
         return False
+
+    def _finish_capture(self, spec: str) -> None:
+        # pynput 回调只传结果；按钮更新和监听器清理由 GUI 线程完成。
+        if not self._capturing:
+            return
+        if spec:
+            self._spec = spec
+            self.captured.emit(spec)
+        self._stop_capture()

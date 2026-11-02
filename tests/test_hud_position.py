@@ -86,3 +86,15 @@ def test_drag_release_saves_pos(settings, app):
     assert hud.pos() == QPoint(300, 250)   # 整体平移 (+100, +50)
     hud.mouseReleaseEvent(mouse_ev(QEvent.MouseButtonRelease, QPoint(310, 260)))
     assert QSettings("VoiceInput", "ui").value(_POS_KEY) == QPoint(300, 250)
+
+
+def test_new_animation_cancels_previous_hide(settings, app):
+    from unittest.mock import Mock
+    from PySide6.QtTest import QTest
+
+    hud = RecordingHUD()
+    hide = Mock()
+    hud._animate(0.0, QPoint(0, 0), hide)
+    hud._animate(1.0, QPoint(10, 10), None)
+    QTest.qWait(250)
+    hide.assert_not_called()

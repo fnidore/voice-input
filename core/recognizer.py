@@ -55,6 +55,14 @@ class Recognizer:
             raise ValueError("自定义模型路径为空，请在设置里填 ModelScope ID 或本地模型目录")
         self.device = resolve_device(self.device)
 
+        # 两种模型各用官方接口，保留旧 FunASR 预设与自定义模型契约。
+        if self.preset.backend == "qwen3":
+            from core.qwen_recognizer import QwenRecognizer
+            model = QwenRecognizer(self.model_id, self.device)
+            model.load()
+            self.model = model
+            return
+
         # 智能离线：主模型+子模型本地全已缓存 → 传本地绝对路径，funasr 跳过联网下载/校验；
         # 任一缺失 → 维持在线（传 ID，首次自动下载）。不可变：拷贝 load_kwargs 再改。
         model_arg = self.model_id
@@ -86,10 +94,15 @@ class Recognizer:
         hotwords: str = "",
         sample_rate: int = 16000,
     ) -> RecognizeResult | None:
-        if self.model is None:
-            self.load()
         if audio is None or len(audio) == 0:
             return None
+        if sample_rate <= 0:
+            raise ValueError("sample_rate 必须大于 0")
+        if self.model is None:
+            self.load()
+
+        if self.preset.backend == "qwen3":
+            return self.model.recognize(audio, language, hotwords, sample_rate)
 
         duration = len(audio) / sample_rate
         t0 = time.time()
@@ -97,6 +110,8 @@ class Recognizer:
         try:
             # 按预设能力透传参数：不支持的不传，避免该模型报错
             kwargs = dict(input=audio, cache={}, **p.gen_kwargs)
+            # numpy 音频不携带采样率，必须告诉 FunASR 输入的真实采样率。
+            kwargs["fs"] = sample_rate
             if p.accepts_language:
                 kwargs["language"] = language
             if p.accepts_itn:
@@ -104,9 +119,9 @@ class Recognizer:
             if p.accepts_hotword and hotwords.strip():
                 kwargs["hotword"] = hotwords.strip()
             res = self.model.generate(**kwargs)
-        except Exception as e:
-            logger.error("recognize failed: %s", e)
-            return None
+        except Exception:
+            logger.exception("recognize failed")
+            raise
 
         if not res:
             return None

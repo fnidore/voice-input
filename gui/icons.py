@@ -1,7 +1,7 @@
-"""动态生成托盘图标（清新简约浅色版）。
+"""动态生成青绿色声波托盘图标。
 
 三/多态：idle 待机 / recording 录音 / processing 识别中 / error 错误 / paused 暂停。
-造型：浅色圆角磁贴 + 线性麦克风（状态变色）+ 右上角状态点。
+造型：青绿色圆角磁贴 + 白色声波 + 右上角状态点。
 
 保存为 PNG 文件后用 QIcon(filepath) 创建
 —— GNOME AppIndicator 必须文件路径才能稳定显示。
@@ -24,11 +24,10 @@ except Exception:  # 允许脱离包单测
                "surface": "#ffffff", "border_2": "#dde0e7", "bg": "#f1f4f8"}
 
 ICON_SIZE = 256
-S = ICON_SIZE / 1024.0
 
 CACHE_DIR = Path(
     os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")
-) / "voice-input" / "icons"
+) / "voice-input" / "icons" / "wave-v2"
 
 
 def _rgb(hex_str: str) -> tuple[int, int, int]:
@@ -36,12 +35,11 @@ def _rgb(hex_str: str) -> tuple[int, int, int]:
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
-# 浅色磁贴
-TILE_FILL = _rgb(PALETTE["surface"])      # 白
-TILE_EDGE = _rgb(PALETTE["border_2"])     # 浅灰描边
-GRILLE = (210, 216, 226)                  # 话筒音格线（极浅）
+# 青绿色品牌磁贴
+TILE_FILL = (22, 104, 92)      # 青绿
+TILE_EDGE = (67, 144, 124)     # 柔和边缘
 
-# 状态 → 麦克风主色
+# 状态点颜色
 COLORS = {
     "idle":       _rgb(PALETTE["idle"]),    # 灰
     "recording":  _rgb(PALETTE["rec"]),     # 珊瑚
@@ -53,48 +51,37 @@ COLORS = {
 DOT_STATES = {"recording", "processing", "error"}
 
 
-def _sx(v: float) -> float:
-    return v * S
-
-
-def _draw_mic(d: ImageDraw.ImageDraw, color: tuple[int, int, int]) -> None:
-    """线性麦克风（与 app 图标同款几何，描边版）。"""
-    c = color + (255,)
-    w = max(2, round(34 * S))
-
-    # 话筒头胶囊（描边）
-    d.rounded_rectangle(
-        (_sx(404), _sx(228), _sx(620), _sx(602)), radius=_sx(108),
-        outline=c, width=w,
-    )
-    # 支架 U 弧 + 两端竖线
-    d.arc((_sx(306), _sx(288), _sx(718), _sx(700)), start=0, end=180, fill=c, width=w)
-    d.line((_sx(306), _sx(454), _sx(306), _sx(494)), fill=c, width=w)
-    d.line((_sx(718), _sx(454), _sx(718), _sx(494)), fill=c, width=w)
-    # 底杆 + 底座
-    d.line((_sx(512), _sx(700), _sx(512), _sx(818)), fill=c, width=w)
-    d.line((_sx(396), _sx(830), _sx(628), _sx(830)), fill=c, width=w)
-    # 音格线（浅）
-    gw = max(1, round(15 * S))
-    for gy in (322, 378, 434):
-        d.line((_sx(452), _sx(gy), _sx(572), _sx(gy)), fill=GRILLE + (255,), width=gw)
+def _draw_wave(d: ImageDraw.ImageDraw) -> None:
+    """五段声波轮廓，缩小到系统托盘尺寸仍保持清晰。"""
+    width = 17
+    for x, top, bottom in ((67, 112, 147), (97, 83, 177), (127, 65, 190),
+                           (157, 95, 165), (187, 116, 145)):
+        d.rounded_rectangle(
+            (x - width // 2, top, x + width // 2, bottom),
+            radius=width // 2,
+            fill=(246, 251, 246, 255),
+        )
 
 
 def _draw_icon(state: str) -> Image.Image:
-    mic_color = COLORS[state]
+    status_color = COLORS[state]
     img = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
     pad = max(2, round(ICON_SIZE * 0.045))
     radius = round(ICON_SIZE * 0.27)
-    # 浅色圆角磁贴
+    # 青绿色圆角磁贴
     d.rounded_rectangle(
         (pad, pad, ICON_SIZE - pad, ICON_SIZE - pad), radius=radius,
         fill=TILE_FILL + (255,), outline=TILE_EDGE + (255,),
         width=max(1, round(ICON_SIZE * 0.012)),
     )
 
-    _draw_mic(d, mic_color)
+    _draw_wave(d)
+    if state == "paused":
+        # 暂停用两条短竖线，避免只依赖颜色区分状态。
+        d.rounded_rectangle((186, 36, 193, 60), radius=2, fill=(255, 255, 255, 255))
+        d.rounded_rectangle((199, 36, 206, 60), radius=2, fill=(255, 255, 255, 255))
 
     # 右上角状态点（带磁贴底色的描边环，像“突出”在角上）
     if state in DOT_STATES:
@@ -103,7 +90,7 @@ def _draw_icon(state: str) -> Image.Image:
         ring = max(2, round(ICON_SIZE * 0.03))
         d.ellipse((cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring),
                   fill=TILE_FILL + (255,))
-        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=mic_color + (255,))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=status_color + (255,))
         # error 状态：点内画白色感叹号
         if state == "error":
             lw = max(2, round(ICON_SIZE * 0.022))

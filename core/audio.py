@@ -71,12 +71,20 @@ class Recorder:
                     dtype="float32",
                     device=self.input_device,
                 )
-                self._stream.start()
+                # start() 期间就可能收到首帧，先允许回调收集本次录音。
                 self._running = True
+                self._stream.start()
                 return True
             except Exception as e:
                 logger.error("open mic failed: %s", e)
+                self._running = False
+                if self._stream is not None:
+                    try:
+                        self._stream.close()
+                    except Exception:
+                        logger.exception("close failed microphone stream")
                 self._stream = None
+                self._chunks = []
                 return False
 
     def stop(self) -> np.ndarray | None:
@@ -86,15 +94,19 @@ class Recorder:
             self._running = False
             stream = self._stream
             self._stream = None
+            # 等旧回调结束后再交换缓冲区，同时阻止新一轮录音抢先启动。
+            if stream is not None:
+                try:
+                    stream.stop()
+                except Exception as e:
+                    logger.warning("stop stream failed: %s", e)
+                finally:
+                    try:
+                        stream.close()
+                    except Exception as e:
+                        logger.warning("close stream failed: %s", e)
             chunks = self._chunks
             self._chunks = []
-
-        try:
-            if stream is not None:
-                stream.stop()
-                stream.close()
-        except Exception as e:
-            logger.warning("close stream failed: %s", e)
 
         if not chunks:
             return None

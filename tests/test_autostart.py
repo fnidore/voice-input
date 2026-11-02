@@ -93,6 +93,18 @@ class TestMacosBackend:
 # Linux：systemd（mock systemctl）
 # --------------------------------------------------------------------------- #
 class TestLinuxBackend:
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_toggle_does_not_start_or_stop_current_app(self, tmp_path, monkeypatch, enabled):
+        from unittest.mock import Mock
+        from subprocess import CompletedProcess
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        run = Mock(return_value=CompletedProcess([], 0, "", ""))
+        monkeypatch.setattr(linux_backend.subprocess, "run", run)
+        linux_backend.set_autostart(enabled)
+        for call in run.call_args_list:
+            assert "--now" not in call.args[0]
+
     def test_enable_writes_service_file(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
 

@@ -20,6 +20,8 @@ def runtime_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_runtime, "STATE_FILE", d / "installed.json")
     # 固定平台为 linux，让下载/解压测试在任意 CI runner（含无 GPU 的 macOS）一致
     monkeypatch.setattr(gpu_runtime, "_platform_key", lambda: "linux")
+    monkeypatch.setattr(gpu_runtime.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     return d
 
 
@@ -196,3 +198,62 @@ class TestShaVerify:
         gpu_runtime._download_one(info, dest, 0, info["size"], None, None)
         assert dest.exists()
         assert len(served) == 2 and "mirror-good" in served[1]
+
+
+@pytest.mark.parametrize("supports_range", [True, False])
+def test_download_resumes_or_restarts_when_range_ignored(tmp_path, monkeypatch, supports_range):
+    import hashlib
+    import io
+
+    data = b"complete wheel contents"
+    info = {"name": "fake.whl", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    dest = tmp_path / info["name"]
+    dest.with_suffix(".whl.part").write_bytes(data[:5])
+    requests = []
+
+    def open_response(req, timeout):
+        requests.append(req)
+        response = io.BytesIO(data[5:] if supports_range else data)
+        response.status = 206 if supports_range else 200
+        response.headers = {"Content-Range": f"bytes 5-{len(data) - 1}/{len(data)}"}
+        return response
+
+    monkeypatch.setattr(gpu_runtime, "_candidate_urls", lambda info: ["https://test.invalid/fake.whl"])
+    monkeypatch.setattr(gpu_runtime.urllib.request, "urlopen", open_response)
+    gpu_runtime._download_one(info, dest, 0, len(data), None, None)
+    assert dest.read_bytes() == data
+    assert requests[0].get_header("Range") == "bytes=5-"
+
+
+def test_invalid_resume_range_preserves_partial_file(tmp_path, monkeypatch):
+    import io
+
+    dest = tmp_path / "fake.whl"
+    partial = dest.with_suffix(".whl.part")
+    partial.write_bytes(b"first")
+    response = io.BytesIO(b"wrong range")
+    response.status = 206
+    response.headers = {"Content-Range": "bytes 0-10/20"}
+    monkeypatch.setattr(gpu_runtime, "_candidate_urls", lambda info: ["https://test.invalid/fake.whl"])
+    monkeypatch.setattr(gpu_runtime.urllib.request, "urlopen", lambda *a, **kw: response)
+    with pytest.raises(RuntimeError, match="续传范围"):
+        gpu_runtime._download_one({"name": "fake.whl", "size": 20}, dest, 0, 20, None, None)
+    assert partial.read_bytes() == b"first"
+
+
+def test_incompatible_python_cannot_activate_runtime(runtime_dir, monkeypatch):
+    _write_state(runtime_dir, gpu_runtime.RUNTIME_VERSION)
+    (runtime_dir / "torch").mkdir()
+    monkeypatch.setattr(sys, "version_info", (3, 11, 0))
+    assert gpu_runtime.files_for_platform() == []
+    assert not gpu_runtime.activate()
+
+
+def test_cancelled_download_does_not_open_network(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    open_url = Mock()
+    monkeypatch.setattr(gpu_runtime.urllib.request, "urlopen", open_url)
+    with pytest.raises(InterruptedError):
+        gpu_runtime._download_one({"name": "fake.whl"}, tmp_path / "f.whl", 0, 0, None, lambda: True)
+    open_url.assert_not_called()

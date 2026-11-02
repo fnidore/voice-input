@@ -9,7 +9,7 @@ from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .config import HISTORY_FILE, ensure_dirs
+from .config import HISTORY_FILE, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +49,8 @@ class History:
         self.save()
 
     def save(self) -> None:
-        ensure_dirs()
         try:
-            self.path.write_text(
-                json.dumps([asdict(i) for i in self.items], ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            write_json_atomic(self.path, [asdict(i) for i in self.items])
         except Exception as e:
             logger.warning("history save failed: %s", e)
 

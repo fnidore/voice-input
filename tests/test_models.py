@@ -6,6 +6,7 @@ import sys
 import types
 
 import numpy as np
+import pytest
 
 from core.presets import DEFAULT_PRESET, PRESETS, clean_text, get_preset
 from core.recognizer import Recognizer, resolve_device
@@ -108,3 +109,30 @@ def test_resolve_device_cuda_kept_when_available(monkeypatch):
     fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True)
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
     assert resolve_device("cuda:0") == "cuda:0"
+
+
+def test_nondefault_sample_rate_is_passed_to_model():
+    recognizer = Recognizer()
+    recognizer.model = _FakeModel()
+    result = recognizer.recognize(np.zeros(48000), sample_rate=48000)
+    assert recognizer.model.last_kwargs["fs"] == 48000
+    assert result.duration == 1.0
+
+
+def test_recognition_failure_is_not_an_empty_result():
+    from unittest.mock import Mock
+
+    recognizer = Recognizer()
+    recognizer.model = Mock()
+    recognizer.model.generate.side_effect = RuntimeError("inference failed")
+    with pytest.raises(RuntimeError, match="inference failed"):
+        recognizer.recognize(np.zeros(16000))
+
+
+def test_empty_audio_does_not_load_model(monkeypatch):
+    from unittest.mock import Mock
+
+    recognizer = Recognizer()
+    load = Mock(side_effect=AssertionError("unexpected model loading"))
+    monkeypatch.setattr(recognizer, "load", load)
+    assert recognizer.recognize(np.array([])) is None

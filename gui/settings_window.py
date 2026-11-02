@@ -1,8 +1,7 @@
 """设置窗口：基础 / 快捷键 / 热词 / 历史 / 日志
 
-「柔和卡片」B 方向 1:1 落地（对应设计稿 settings_b.jsx）：
-无边框自绘标题栏（品牌标 + ☀/☾ 主题切换）→ 顶部居中分段 Tab（带图标）
-→ 冷灰画布上的分组卡片 → 白色底栏（保存主按钮）。
+无边框品牌标题栏与主题切换，左侧导航、页面说明、分组卡片和固定保存底栏。
+使用暖白青绿 / 深色薄荷绿配色，与声波应用图标保持一致。
 业务逻辑与旧版一致：保存、预设切换、麦克风测试、历史、日志刷新。
 """
 
@@ -11,6 +10,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+from dataclasses import replace
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
@@ -128,7 +128,8 @@ class SettingsWindow(QDialog):
         self.setWindowTitle("Voice Input 设置")
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.resize(720 + _SHADOW * 2, 680 + _SHADOW * 2)
+        self.resize(1080, 810)
+        self.setMinimumSize(920, 670)
         self.config = config
         self.history = history
         self.recorder_for_levels: Recorder | None = None
@@ -149,7 +150,16 @@ class SettingsWindow(QDialog):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         col.addWidget(self._build_titlebar())
-        col.addWidget(self._build_topnav())
+
+        # 导航固定在左侧，页面滚动只发生在内容区，保存操作始终可见。
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_topnav())
+        workspace = QVBoxLayout()
+        workspace.setSpacing(0)
+        workspace.setContentsMargins(0, 0, 0, 0)
+        workspace.addWidget(self._build_page_intro())
 
         # ---- 页面堆叠 ----
         self.pages = QStackedWidget()
@@ -163,8 +173,10 @@ class SettingsWindow(QDialog):
         ):
             self.pages.addWidget(self._wrap_scroll(builder()))
             self._page_keys.append(key)
-        col.addWidget(self.pages, 1)
-        col.addWidget(self._build_footer())
+        workspace.addWidget(self.pages, 1)
+        workspace.addWidget(self._build_footer())
+        body.addLayout(workspace, 1)
+        col.addLayout(body, 1)
 
         apply_soft_theme(self)
         self._refresh_titlebar_icons()
@@ -179,17 +191,20 @@ class SettingsWindow(QDialog):
     def _build_titlebar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("titlebar")
-        bar.setFixedHeight(52)
+        bar.setFixedHeight(66)
         bar.installEventFilter(_DragFilter(self))
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(18, 0, 12, 0)
         lay.setSpacing(9)
 
-        self._brand = IconBadge("mic", size=26, icon_size=15, radius=8)
+        self._brand = IconBadge("wave", size=34, icon_size=21, radius=11)
         lay.addWidget(self._brand)
         title = QLabel("Voice Input")
         title.setObjectName("winTitle")
         lay.addWidget(title)
+        edition = QLabel("语音输入")
+        edition.setProperty("vi", "brandCaption")
+        lay.addWidget(edition)
         lay.addStretch(1)
 
         # ☀/☾ 主题切换
@@ -225,14 +240,50 @@ class SettingsWindow(QDialog):
     def _build_topnav(self) -> QFrame:
         nav = QFrame()
         nav.setObjectName("topnav")
-        lay = QHBoxLayout(nav)
-        lay.setContentsMargins(16, 14, 16, 14)
-        self.seg_tabs = SegmentedControl(_TABS)
+        nav.setFixedWidth(172)
+        lay = QVBoxLayout(nav)
+        lay.setContentsMargins(14, 25, 14, 22)
+        lay.setSpacing(14)
+        label = QLabel("工作空间")
+        label.setProperty("vi", "navCaption")
+        lay.addWidget(label)
+        self.seg_tabs = SegmentedControl(_TABS, vertical=True, icon_size=18)
         self.seg_tabs.changed.connect(self._on_tab_changed)
-        lay.addStretch(1)
         lay.addWidget(self.seg_tabs)
         lay.addStretch(1)
+        note = QLabel("声音成为文字。\n想法自在流动。")
+        note.setProperty("vi", "sidebarNote")
+        lay.addWidget(note)
+        lay.addWidget(pill_label("本地运行", "pillOk"))
         return nav
+
+    def _build_page_intro(self) -> QFrame:
+        intro = QFrame()
+        intro.setObjectName("pageIntro")
+        row = QHBoxLayout(intro)
+        row.setContentsMargins(26, 24, 26, 20)
+        texts = QVBoxLayout()
+        texts.setSpacing(6)
+        self.lbl_page_title = QLabel("让表达，轻松一点。")
+        self.lbl_page_title.setProperty("vi", "pageTitle")
+        self.lbl_page_desc = QLabel("选好识别模型，按住快捷键说话，其余交给 Voice Input。")
+        self.lbl_page_desc.setProperty("vi", "pageDescription")
+        self.lbl_page_desc.setWordWrap(True)
+        texts.addWidget(self.lbl_page_title)
+        texts.addWidget(self.lbl_page_desc)
+        row.addLayout(texts, 1)
+        shortcut = QVBoxLayout()
+        shortcut.setSpacing(4)
+        self.lbl_header_key = QLabel(self.config.hotkey.upper())
+        self.lbl_header_key.setProperty("vi", "keycapBig")
+        self.lbl_header_key.setAlignment(Qt.AlignCenter)
+        shortcut.addWidget(self.lbl_header_key)
+        hint = QLabel("按住说话")
+        hint.setProperty("vi", "hint")
+        hint.setAlignment(Qt.AlignCenter)
+        shortcut.addWidget(hint)
+        row.addLayout(shortcut)
+        return intro
 
     def _build_footer(self) -> QFrame:
         footer = QFrame()
@@ -249,7 +300,7 @@ class SettingsWindow(QDialog):
         self.btn_close = QPushButton("关闭")
         self.btn_close.setProperty("ghost", "true")
         self.btn_close.clicked.connect(self.hide)
-        self.btn_save = QPushButton("保存")
+        self.btn_save = QPushButton("保存设置")
         self.btn_save.setObjectName("primary")
         self.btn_save.clicked.connect(self._save)
         lay.addWidget(self.btn_close)
@@ -355,25 +406,22 @@ class SettingsWindow(QDialog):
         self.lbl_model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         card.add(self.lbl_model_path)
 
-        self.lbl_model_help = hint_label(
-            "📥 默认模型自动下载到 ~/.cache/modelscope/hub/models/ ；"
-            "想用其它模型：到 modelscope.cn 或 huggingface.co 下载 FunASR 兼容模型，"
-            "选「📁 自定义模型」填模型 ID（自动下载）或本地目录路径。"
-        )
+        self.lbl_model_help = hint_label("模型下载后在本机识别，录音不会上传。可随时切换轻快模式。")
         card.add(self.lbl_model_help)
 
         card.divider()
 
         # 两列：模型设备（分段） | 识别语言
         self.seg_device = SegmentedControl(
-            [("cuda:0", "cuda:0", None), ("cpu", "cpu", None)], full=True)
+            [("cuda:0", "GPU 加速", None), ("cpu", "CPU", None)], full=True)
         self.seg_device.set_value(self.config.model_device)
         left = self._field("模型设备", self.seg_device)
 
         self.cmb_lang = QComboBox()
-        for lang in ["zh", "en", "auto", "yue", "ja", "ko"]:
-            self.cmb_lang.addItem(lang)
-        self.cmb_lang.setCurrentText(self.config.language)
+        for code, label in [("zh", "中文"), ("en", "英语"), ("auto", "自动检测"),
+                            ("yue", "粤语"), ("ja", "日语"), ("ko", "韩语")]:
+            self.cmb_lang.addItem(label, code)
+        self.cmb_lang.setCurrentIndex(self.cmb_lang.findData(self.config.language))
         right = self._field("识别语言", self.cmb_lang)
         self.lbl_lang_na = hint_label("该模型不支持切换")
         self.lbl_lang_na.hide()
@@ -602,7 +650,7 @@ class SettingsWindow(QDialog):
     def _on_preset_changed(self) -> None:
         """模型预设变化：更新说明、本地路径、自定义行显隐、语言/热词可用性。"""
         p = get_preset(self.cmb_preset.currentData())
-        self.lbl_preset_desc.setText("💡 " + p.desc)
+        self.lbl_preset_desc.setText(p.desc)
         is_custom = p.key == "custom"
         if hasattr(self, "custom_path_widget"):
             self.custom_path_widget.setVisible(is_custom)
@@ -617,7 +665,7 @@ class SettingsWindow(QDialog):
                 self.pill_download.setText("✓ 已下载")
                 set_pill_kind(self.pill_download, "pillOk")
             else:
-                self.pill_download.setText("首次选用自动下载 · 约 1GB")
+                self.pill_download.setText(p.download_hint)
                 set_pill_kind(self.pill_download, "pillWarn")
             self.pill_download.show()
         self.cmb_lang.setEnabled(p.accepts_language)
@@ -627,7 +675,7 @@ class SettingsWindow(QDialog):
         # 热词页动态 pill
         if hasattr(self, "pill_hotword"):
             if p.accepts_hotword:
-                self.pill_hotword.setText(f"✓ 当前模型「{p.label}」热词增强强")
+                self.pill_hotword.setText("当前模型支持热词上下文提示" if p.backend == "qwen3" else "当前模型支持热词增强")
                 set_pill_kind(self.pill_hotword, "pillOk")
             else:
                 self.pill_hotword.setText(
@@ -792,7 +840,7 @@ class SettingsWindow(QDialog):
         return canvas
 
     def _refresh_log(self) -> None:
-        if self._page_keys[self.pages.currentIndex()] != "log":
+        if not self.isVisible() or self._page_keys[self.pages.currentIndex()] != "log":
             return
         log_file = LOG_DIR / "voice-input.log"
         if not log_file.exists():
@@ -809,6 +857,16 @@ class SettingsWindow(QDialog):
     # ================= Tab / 主题 =================
     def _on_tab_changed(self, key: str) -> None:
         self.pages.setCurrentIndex(self._page_keys.index(key))
+        titles = {
+            "basic": ("让表达，轻松一点。", "选好识别模型，按住快捷键说话，其余交给 Voice Input。"),
+            "hotkey": ("你的表达快捷方式。", "让录音与粘贴，融入熟悉的键盘习惯。"),
+            "hotword": ("更懂你的专业词汇。", "添加人名、产品和专业术语，为识别提供上下文提示。"),
+            "history": ("每一次表达，都有迹可循。", "最近的识别结果保存在本机，点击即可复制。"),
+            "log": ("运行状态，一目了然。", "遇到问题时，从最近的运行日志开始排查。"),
+        }
+        title, description = titles[key]
+        self.lbl_page_title.setText(title)
+        self.lbl_page_desc.setText(description)
         if key == "log":
             self._refresh_log()
 
@@ -847,11 +905,12 @@ class SettingsWindow(QDialog):
 
     # ================= 保存 =================
     def _save(self) -> None:
-        cfg = self.config
+        # 保存成功前不修改正在使用的配置，录音线程也不会读到半套新参数。
+        cfg = replace(self.config)
         cfg.model_preset = self.cmb_preset.currentData()
         cfg.custom_model_path = self.txt_custom_path.text().strip()
         cfg.model_device = self.seg_device.value()
-        cfg.language = self.cmb_lang.currentText()
+        cfg.language = self.cmb_lang.currentData()
         cfg.input_method = self.seg_input.value()
         cfg.input_device_index = self.cmb_mic.currentData()
         cfg.play_sound = self.chk_sound.isChecked()
@@ -864,10 +923,33 @@ class SettingsWindow(QDialog):
         cfg.paste_key = self.cmb_paste.currentText().strip() or "ctrl+v"
         cfg.terminal_paste_key = self.cmb_term_paste.currentText().strip() or "ctrl+shift+v"
 
+        # 保存按钮也提交输入框里尚未按回车的热词，避免看似保存却丢词。
+        self.chips_hotwords._on_enter()
         cfg.hotwords = " ".join(self.chips_hotwords.words())
 
-        cfg.save()
+        if cfg.model_preset == "custom" and not cfg.custom_model_path:
+            QMessageBox.warning(self, "设置无效", "请填写自定义模型 ID 或本地目录。")
+            return
+        try:
+            from core.hotkey import parse_hotkey
+            parse_hotkey(cfg.hotkey)
+            cfg.save()
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "保存失败", str(e))
+            return
+        autostart_changed = cfg.autostart_enabled != self.config.autostart_enabled
+        self.config = cfg
+        self.lbl_header_key.setText(cfg.hotkey.upper())
         logger.info("config saved from UI")
         self.configChanged.emit(cfg)
-        self.autostartToggled.emit(autostart_new)
-        QMessageBox.information(self, "已保存", "设置已保存。\n模型设备/麦克风变更需重启程序。")
+        if autostart_changed:
+            self.autostartToggled.emit(autostart_new)
+        QMessageBox.information(
+            self, "已保存", "设置已保存。\n模型变更在当前任务结束后加载，麦克风变更从下次录音生效。"
+        )
+
+    def hideEvent(self, event) -> None:
+        # 隐藏设置页就结束测试和捕获，不在后台继续占用麦克风或接收按键。
+        self._stop_test_mic()
+        self.hotkey_btn._stop_capture()
+        super().hideEvent(event)

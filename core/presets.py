@@ -1,6 +1,4 @@
-"""模型预设表：用数据描述每个模型的差异，让 Recognizer 读表、零分支。
-
-新增模型 = 往 PRESETS 加一条，Recognizer 不用改（开闭原则）。
+"""模型预设表：描述模型能力，由 Recognizer 选择对应的推理后端。
 
 已确证（funasr 1.3.9 源码别名表 + 在用验证）：
 - iic/SenseVoiceSmall：多语种，吃 language 参数，输出含 <|...|> tag 需清洗。
@@ -45,12 +43,25 @@ class ModelPreset:
     accepts_language: bool = False   # 是否吃 language 参数
     accepts_hotword: bool = False    # 是否支持 hotword 热词
     accepts_itn: bool = True         # 是否支持 use_itn
+    backend: str = "funasr"
+    download_hint: str = "首次使用需下载模型"
 
 
 PRESETS: dict[str, ModelPreset] = {
+    "qwen3_asr": ModelPreset(
+        key="qwen3_asr",
+        label="Qwen3-ASR 1.7B · 准确率优先",
+        model_id="Qwen/Qwen3-ASR-1.7B-hf",
+        desc="新一代多语种识别，支持中文、方言和中英混说，可用热词提示专业名词。建议 GPU 运行。",
+        accepts_language=True,
+        accepts_hotword=True,
+        accepts_itn=False,
+        backend="qwen3",
+        download_hint="首次下载约 4.1 GB · 建议 8 GB 显存",
+    ),
     "sensevoice": ModelPreset(
         key="sensevoice",
-        label="SenseVoice Small（多语种·快）",
+        label="SenseVoice Small · 轻快模式",
         model_id="iic/SenseVoiceSmall",
         desc="中粤英日韩多语种 + 情感事件，速度快。支持「识别语言」选择。",
         load_kwargs={"vad_model": "fsmn-vad",
@@ -74,7 +85,7 @@ PRESETS: dict[str, ModelPreset] = {
     # 自定义模型：model_id 运行时由 config.custom_model_path 提供（ModelScope ID 或本地目录）
     "custom": ModelPreset(
         key="custom",
-        label="📁 自定义模型（ID 或本地路径）",
+        label="自定义 FunASR 模型",
         model_id="",  # 占位，实际取 config.custom_model_path
         desc="填 ModelScope 模型 ID（自动下载）或本地模型目录路径。按通用方式调用，"
              "多语种/热词可能不生效。",

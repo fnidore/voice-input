@@ -191,6 +191,7 @@ class RecordingHUD(QWidget):
         self._hold_timer.timeout.connect(self._fade_out)
 
         self._anim: QPropertyAnimation | None = None
+        self._fade: QPropertyAnimation | None = None
 
     # ---------- 对外接口 ----------
     def set_hotkey_label(self, desc: str) -> None:
@@ -345,6 +346,10 @@ class RecordingHUD(QWidget):
         self._animate(0.0, pos, on_done=self.hide)
 
     def _animate(self, opacity: float, pos: QPoint, on_done) -> None:
+        # 快速开始下一轮时，同时取消旧淡出，避免旧 finished 把新录音浮窗隐藏。
+        if self._fade is not None:
+            self._fade.stop()
+            self._fade.deleteLater()
         if self._anim is not None:
             self._anim.stop()
             self._anim.deleteLater()   # 防止旧动画对象在常驻进程里累积
@@ -359,7 +364,8 @@ class RecordingHUD(QWidget):
         fade.setEndValue(opacity)
         if on_done is not None:
             fade.finished.connect(on_done)
-        fade.start(QPropertyAnimation.DeleteWhenStopped)
+        self._fade = fade
+        fade.start()
 
     # ---------- 胶囊本体 ----------
     def paintEvent(self, _ev) -> None:  # noqa: N802

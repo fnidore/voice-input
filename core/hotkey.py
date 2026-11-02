@@ -61,12 +61,17 @@ class HotkeyListener:
         self.on_release = on_release
         self._matcher: Callable | None = None
         self._desc: str = ""
+        self._spec: str = ""
         self._listener: keyboard.Listener | None = None
         self._lock = threading.Lock()
+        self._pressed = False
 
     def set_hotkey(self, spec: str) -> None:
         matcher, desc = parse_hotkey(spec)
         with self._lock:
+            if spec != self._spec:
+                self._pressed = False
+            self._spec = spec
             self._matcher = matcher
             self._desc = desc
         logger.info("hotkey set to %s", desc)
@@ -78,32 +83,40 @@ class HotkeyListener:
     def _on_press_raw(self, key):
         with self._lock:
             matcher = self._matcher
-        if matcher and matcher(key):
-            try:
-                self.on_press()
-            except Exception as e:
-                logger.error("on_press error: %s", e)
+            if not matcher or not matcher(key) or self._pressed:
+                return
+            # 长按自动重复不应在上一轮识别完成后重新开启录音。
+            self._pressed = True
+        try:
+            self.on_press()
+        except Exception as e:
+            logger.error("on_press error: %s", e)
 
     def _on_release_raw(self, key):
         with self._lock:
             matcher = self._matcher
-        if matcher and matcher(key):
-            try:
-                self.on_release()
-            except Exception as e:
-                logger.error("on_release error: %s", e)
+            if not matcher or not matcher(key) or not self._pressed:
+                return
+            self._pressed = False
+        try:
+            self.on_release()
+        except Exception as e:
+            logger.error("on_release error: %s", e)
 
     def start(self) -> None:
         if self._listener is not None:
             return
-        self._listener = keyboard.Listener(
+        listener = keyboard.Listener(
             on_press=self._on_press_raw,
             on_release=self._on_release_raw,
         )
-        self._listener.start()
+        listener.start()
+        self._listener = listener
         logger.info("hotkey listener started")
 
     def stop(self) -> None:
+        with self._lock:
+            self._pressed = False
         if self._listener is not None:
             self._listener.stop()
             self._listener = None

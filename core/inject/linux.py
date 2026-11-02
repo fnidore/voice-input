@@ -88,7 +88,7 @@ def is_terminal_window() -> bool:
 def _xclip_set(selection: str, data: bytes) -> None:
     subprocess.run(
         ["xclip", "-selection", selection],
-        input=data, timeout=2, check=False,
+        input=data, timeout=2, check=True,
     )
 
 
@@ -100,36 +100,50 @@ def inject_via_paste(
     """剪贴板 + 自动适配粘贴键（中文最稳）"""
     if not text:
         return
-    try:
-        orig_clip = subprocess.run(
-            ["xclip", "-selection", "clipboard", "-o"],
-            capture_output=True, timeout=1,
-        ).stdout
-    except Exception:
-        orig_clip = b""
+    data = text.encode("utf-8")
+    originals = {}
+    # 两个 selection 都会被覆盖，分别备份；无法读取时不伪造原内容。
+    for selection in ("clipboard", "primary"):
+        try:
+            originals[selection] = subprocess.run(
+                ["xclip", "-selection", selection, "-o"],
+                capture_output=True, timeout=1, check=True,
+            ).stdout
+        except Exception:
+            logger.debug("cannot back up %s selection", selection, exc_info=True)
 
     try:
-        _xclip_set("clipboard", text.encode("utf-8"))
-        _xclip_set("primary", text.encode("utf-8"))
-    except Exception as e:
-        logger.error("write clipboard failed: %s, fallback to type", e)
-        inject_via_type(text)
-        return
+        try:
+            _xclip_set("clipboard", data)
+            _xclip_set("primary", data)
+        except Exception as e:
+            logger.error("write clipboard failed: %s, fallback to type", e)
+            inject_via_type(text)
+            return
 
-    time.sleep(0.06)
-
-    cls = detect_active_window_class()
-    in_term = bool(cls) and (cls in TERMINAL_CLASSES or "term" in cls)
-    chosen = terminal_paste_key if in_term else paste_key
-    logger.debug("paste: class=%r is_term=%s key=%s", cls, in_term, chosen)
-
-    subprocess.run(
-        ["xdotool", "key", "--clearmodifiers", chosen],
-        check=False,
-    )
-
-    time.sleep(0.25)
-    _xclip_set("clipboard", orig_clip)
+        time.sleep(0.06)
+        cls = detect_active_window_class()
+        in_term = bool(cls) and (cls in TERMINAL_CLASSES or "term" in cls)
+        chosen = terminal_paste_key if in_term else paste_key
+        logger.debug("paste: class=%r is_term=%s key=%s", cls, in_term, chosen)
+        subprocess.run(
+            ["xdotool", "key", "--clearmodifiers", chosen],
+            check=True, timeout=5,
+        )
+        # 这里只等待应用有机会处理粘贴，不代表目标应用已确认收到文字。
+        time.sleep(0.25)
+    finally:
+        # 失败也恢复属于本次输入的内容，不覆盖用户期间新复制的文字。
+        for selection, original in originals.items():
+            try:
+                current = subprocess.run(
+                    ["xclip", "-selection", selection, "-o"],
+                    capture_output=True, timeout=1, check=True,
+                ).stdout
+                if current == data:
+                    _xclip_set(selection, original)
+            except Exception:
+                logger.exception("restore %s selection failed", selection)
 
 
 def inject_via_type(text: str) -> None:
@@ -137,8 +151,8 @@ def inject_via_type(text: str) -> None:
     if not text:
         return
     subprocess.run(
-        ["xdotool", "type", "--delay", "12", "--clearmodifiers", text],
-        check=False,
+        ["xdotool", "type", "--delay", "12", "--clearmodifiers", "--", text],
+        check=True,
     )
 
 

@@ -205,13 +205,14 @@ class SegmentedControl(QFrame):
     changed = Signal(str)
 
     def __init__(self, items: list[tuple], full: bool = False,
-                 icon_size: int = 15, parent=None) -> None:
+                 icon_size: int = 15, parent=None, vertical: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("segSlot")
         self._items = items
         self._icon_size = icon_size
         self._value = items[0][0]
-        lay = QHBoxLayout(self)
+        self.setProperty("navigation", vertical)
+        lay = QVBoxLayout(self) if vertical else QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(3)
         self._buttons: dict[str, QPushButton] = {}
@@ -220,13 +221,14 @@ class SegmentedControl(QFrame):
             btn.setProperty("segItem", "true")
             btn.setProperty("segOn", "false")
             btn.setProperty("segIcon", icon or "")
+            btn.setProperty("navItem", vertical)
             btn.setCursor(Qt.PointingHandCursor)
-            if full:
+            if full or vertical:
                 btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.clicked.connect(lambda _=False, v=value: self.set_value(v, emit=True))
-            lay.addWidget(btn, 1 if full else 0)
+            lay.addWidget(btn, 1 if full and not vertical else 0)
             self._buttons[value] = btn
-        if not full:
+        if not full and not vertical:
             self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self._sync()
 
@@ -253,6 +255,8 @@ class SegmentedControl(QFrame):
             icon = btn.property("segIcon")
             if icon:
                 color = P["accent"] if on else P["text_2"]
+                if on and self.property("navigation"):
+                    color = P["on_accent"]
                 btn.setIcon(line_icons.line_qicon(icon, self._icon_size, color))
                 btn.setIconSize(QSize(self._icon_size, self._icon_size))
             repolish(btn)
