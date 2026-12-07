@@ -10,6 +10,7 @@
 """
 
 import os
+import runpy
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -93,14 +94,17 @@ coll = COLLECT(
 
 # macOS 需要 .app bundle 才能双击运行、申请麦克风权限、作为托盘应用常驻。
 if sys.platform == "darwin":
+    # 从同一次构建使用的版本文件读取应用包元数据。
+    version_file = os.path.join(SPECPATH, "core", "version.py")
+    app_version = runpy.run_path(version_file)["__version__"]
     app = BUNDLE(
         coll,
         name="Voice Input.app",
         icon="assets/icon.icns",
         bundle_identifier="com.fnidore.voiceinput",
         info_plist={
-            "CFBundleShortVersionString": "0.1.0",
-            "CFBundleVersion": "0.1.0",
+            "CFBundleShortVersionString": app_version,
+            "CFBundleVersion": app_version,
             # 录音权限说明（macOS 弹窗会显示这句话），缺失会被系统直接拒绝麦克风
             "NSMicrophoneUsageDescription": "Voice Input 需要使用麦克风录音以进行语音识别。",
             # 托盘/菜单栏应用：不在 Dock 显示图标、不抢焦点

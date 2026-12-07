@@ -23,9 +23,16 @@ jobs:
         with:
           python-version: '3.10'
 
-      - name: (Linux) Install offscreen test libraries
+      - name: (Linux) 安装离屏测试依赖并启动音频服务
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libegl1 libopengl0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 libegl1 libopengl0 pulseaudio pulseaudio-utils
+          # sounddevice 导入时会初始化 PortAudio，需要能连接 PulseAudio。
+          if ! pactl info >/dev/null 2>&1; then
+            pulseaudio --start --exit-idle-time=-1
+          fi
+          pactl info
 
       - name: Install test dependencies
         run: python -m pip install --upgrade pip pytest pyperclip pynput numpy PySide6 sounddevice Pillow
@@ -138,8 +145,8 @@ jobs:
             | 🪟 Windows x64 | `voice-input-*-setup.exe` | 双击运行安装向导 |
             | 🍎 macOS (Apple Silicon) | `voice-input-*.dmg` | 打开 dmg 拖入「应用程序」 |
 
-            > ⚠️ 三平台首次运行会自动下载约 1GB 的 SenseVoice 模型（联网）。
-            > 安装包内置 **CPU 版 PyTorch**；N 卡 GPU 加速请改用源码安装，见 README。
+            > 新配置默认使用 SenseVoice（首次下载约 1 GB）。也可在设置中选择 Qwen3-ASR 1.7B（首次下载约 4.1 GB，建议使用 GPU）。模型下载后可离线识别。
+            > 安装包内置 **CPU 版 PyTorch**。Linux 和 Windows 的 NVIDIA 用户可在设置中下载 CUDA 运行时，重启后生效。
             > macOS 需在「系统设置 → 隐私与安全性 → 辅助功能 / 麦克风」中授权后才能录音与模拟按键。
 
             ---
