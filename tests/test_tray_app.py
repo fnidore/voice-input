@@ -13,7 +13,8 @@ pytest.importorskip("sounddevice")
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from core.config import Config
-from core.history import History
+from core.history import History, HistoryItem
+from core.vocabulary import PinyinSnapshot, Vocabulary
 from gui import tray_app
 from gui.floating_window import ActivationReason
 from gui.tray_app import State, TrayApp
@@ -23,6 +24,7 @@ from gui.tray_app import State, TrayApp
 def tray(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(tray_app, "History", lambda **kw: History(path=tmp_path / "history.json"))
+    monkeypatch.setattr(tray_app, "Vocabulary", lambda: Vocabulary(tmp_path / "vocabulary.json"))
     monkeypatch.setattr(tray_app, "HotkeyListener", Mock())
     monkeypatch.setattr(tray_app, "_notify", Mock())
     instance = TrayApp(app, Config(play_sound=False, show_hud=False))
@@ -123,6 +125,26 @@ def test_injection_failure_reports_error_without_success(tray, monkeypatch):
     assert tray.history.recent() == []
 
 
+def test_collection_combines_queued_pinyin_result_and_successful_recognition(tray):
+    snapshot = PinyinSnapshot("已同步", (1, 2, 3, 4), frozenset({"机械臂"}))
+    tray._pinyinRead.emit(snapshot)
+    assert tray.vocabulary.candidates() == []
+    tray.app.processEvents()
+    assert tray.vocabulary.candidates()[0].from_pinyin
+
+    item = HistoryItem("机械臂已经上线", 1.0, 0.1, 1.0, "zh")
+    tray._on_processing_finished(item, "")
+    assert tray.vocabulary.candidates("机械臂")[0].speech_count == 1
+
+    tray._apply_config(replace(tray.config, learn_vocabulary=False))
+    tray._on_processing_finished(item, "")
+    tray._pinyinRead.emit(PinyinSnapshot("已同步", (1, 2, 3, 5), frozenset({"点云"})))
+    tray.app.processEvents()
+    assert tray.vocabulary.candidates("机械臂")[0].speech_count == 1
+    assert tray.vocabulary.candidates("点云") == []
+    assert len(tray.history.recent()) == 2
+
+
 def test_hotkey_signal_runs_on_gui_thread(tray, monkeypatch):
     recorder = Mock()
     monkeypatch.setattr(tray_app, "Recorder", Mock(return_value=recorder))
@@ -171,6 +193,32 @@ def test_recording_uses_snapshot_and_success_is_recorded(tray, monkeypatch):
     assert tray.history.recent()[0].language == "zh"
     assert tray.state == State.IDLE
     tray.hotkey.set_hotkey.assert_called_with("f9")
+
+
+@pytest.mark.parametrize("model,enabled,expected", [
+    ("qwen3_asr", True, "FixedTerm ROS2"),
+    ("paraformer_zh", True, "FixedTerm ROS2"),
+    ("sensevoice", True, "FixedTerm"),
+    ("qwen3_asr", False, "FixedTerm"),
+])
+def test_recognition_uses_latest_automatic_hotwords_when_enabled(tray, monkeypatch, model, enabled, expected):
+    tray.config = replace(tray.config, model_preset=model, use_automatic_hotwords=enabled, hotwords="FixedTerm")
+    recorder = Mock()
+    recorder.stop.return_value = np.zeros(16000)
+    monkeypatch.setattr(tray_app, "Recorder", Mock(return_value=recorder))
+    worker = Mock()
+    monkeypatch.setattr(tray_app.threading, "Thread", worker)
+    tray.recognizer = Mock()
+    tray.recognizer.recognize.return_value = None
+
+    tray._on_hotkey_press()
+    tray.vocabulary.learn_transcripts(["ROS2", "ROS2"])
+    tray._on_hotkey_release()
+    task = worker.call_args.kwargs
+    task["target"](*task["args"])
+
+    assert tray.recognizer.recognize.call_args.kwargs["hotwords"] == expected
+    assert tray.config.hotwords == "FixedTerm"
 
 
 @pytest.mark.parametrize("audio", [None, np.zeros(100)])

@@ -23,7 +23,9 @@ from core.inject import (
     inject_via_paste,
     inject_via_type,
 )
+from core.presets import get_preset
 from core.recognizer import Recognizer
+from core.vocabulary import PinyinSnapshot, Vocabulary, read_fcitx_pinyin
 
 from .floating_window import ActivationReason, FloatingStatusWindow
 from .icons import (
@@ -78,6 +80,7 @@ class TrayApp(QObject):
     hotkeyReleased = Signal()
     modelLoaded = Signal(str)
     processingFinished = Signal(object, str)
+    _pinyinRead = Signal(object)
 
     def __init__(
         self,
@@ -90,6 +93,14 @@ class TrayApp(QObject):
         self.config = config
         self.use_floating = use_floating
         self.history = History(max_items=config.history_max)
+        self.vocabulary = Vocabulary()
+        self._pinyin_version: tuple[int, int, int, int] | None = None
+        self._pinyin_status = "等待检查输入法词库"
+        self._pinyin_reading = False
+        self._pinyin_timer = QTimer(self)
+        self._pinyin_timer.setInterval(60_000)
+        self._pinyin_timer.timeout.connect(self._sync_pinyin_async)
+        self._pinyinRead.connect(self._finish_pinyin_sync, Qt.QueuedConnection)
         self.recognizer = Recognizer(preset_key=config.model_preset, device=config.model_device,
                                      custom_model_path=config.custom_model_path)
         self.recorder: Recorder | None = None
@@ -149,6 +160,7 @@ class TrayApp(QObject):
             )
             return False
         self.tray.show()
+        self._update_vocabulary_collection()
         # 模型加载放后台
         self._reload_model()
         return True
@@ -236,11 +248,14 @@ class TrayApp(QObject):
 
     def show_settings(self) -> None:
         if self.settings_window is None:
-            self.settings_window = SettingsWindow(self.config, self.history)
+            self.settings_window = SettingsWindow(
+                self.config, self.history, vocabulary=self.vocabulary
+            )
             self.settings_window.configChanged.connect(self._apply_config)
             self.settings_window.autostartToggled.connect(self._toggle_autostart)
             self.settings_window.hudResetRequested.connect(self.hud.reset_position)
             self.recognized.connect(lambda _: self.settings_window.refresh_history())
+        self.settings_window.refresh_vocabulary(self._pinyin_status)
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
@@ -303,6 +318,8 @@ class TrayApp(QObject):
             self.hotkey.set_hotkey(cfg.hotkey)
         self.hud.set_hotkey_label(self.hotkey.description)
         self._update_hud(self.state)
+        if old.learn_vocabulary != cfg.learn_vocabulary:
+            self._update_vocabulary_collection()
         if (old.model_preset, old.model_device, old.custom_model_path) != (
             cfg.model_preset, cfg.model_device, cfg.custom_model_path
         ):
@@ -316,6 +333,7 @@ class TrayApp(QObject):
         if self._closing:
             return
         self._closing = True
+        self._pinyin_timer.stop()
         self._cancel_injection.set()
         try:
             self.hotkey.stop()
@@ -332,6 +350,62 @@ class TrayApp(QObject):
             self.settings_window.hotkey_btn._stop_capture()
         self.hud.hide()
         self.tray.hide()
+
+    # ---------- 本机词库 ----------
+    def _update_vocabulary_collection(self) -> None:
+        if self.config.learn_vocabulary and not self.vocabulary.load_error:
+            self._learn_transcripts([], self.history.recent())
+            self._pinyin_timer.start()
+            self._sync_pinyin_async()
+        else:
+            self._pinyin_timer.stop()
+        self._refresh_vocabulary_view()
+
+    def _learn_transcripts(self, items: list[HistoryItem], previous_history: list[HistoryItem]) -> None:
+        try:
+            changed = self.vocabulary.learn_transcripts(
+                (item.text for item in items),
+                previous_history=(item.text for item in previous_history),
+            )
+        except (ImportError, OSError):
+            logger.warning("无法保存语音候选词", exc_info=True)
+            return
+        if changed:
+            self._refresh_vocabulary_view()
+
+    def _sync_pinyin_async(self) -> None:
+        if self._closing or self._pinyin_reading or not self.config.learn_vocabulary:
+            return
+        # 只把文件版本传给后台线程，解码结果交回主线程与语音计数合并。
+        version = self._pinyin_version
+        self._pinyin_reading = True
+
+        def read() -> None:
+            self._pinyinRead.emit(read_fcitx_pinyin(version))
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def _finish_pinyin_sync(self, result: PinyinSnapshot) -> None:
+        self._pinyin_reading = False
+        if self._closing or not self.config.learn_vocabulary:
+            return
+        status_changed = self._pinyin_status != result.status
+        self._pinyin_status = result.status
+        changed = False
+        if result.terms is not None:
+            try:
+                changed = self.vocabulary.sync_pinyin(result.terms)
+                self._pinyin_version = result.version
+            except OSError:
+                self._pinyin_status = "无法保存本机词库，下次自动重试"
+                status_changed = True
+                logger.warning("无法保存输入法候选词", exc_info=True)
+        if changed or status_changed:
+            self._refresh_vocabulary_view()
+
+    def _refresh_vocabulary_view(self) -> None:
+        if self.settings_window is not None:
+            self.settings_window.refresh_vocabulary(self._pinyin_status)
 
     # ---------- 录音浮窗 ----------
     def _update_hud(self, s: State) -> None:
@@ -405,6 +479,12 @@ class TrayApp(QObject):
             self._restore_state()
             return
 
+        # 在主线程按最新词库挑词，连同本次录音配置交给识别线程。
+        if cfg.use_automatic_hotwords and get_preset(cfg.model_preset).accepts_hotword:
+            automatic = self.vocabulary.automatic_hotwords(cfg.hotwords)
+            if automatic:
+                cfg = replace(cfg, hotwords=" ".join([*cfg.hotwords.split(), *automatic]))
+
         self._processing = True
         self._set_state(State.PROCESSING)
         threading.Thread(
@@ -460,7 +540,10 @@ class TrayApp(QObject):
         if self._closing:
             return
         if item is not None:
+            previous_history = self.history.recent()
             self.history.add(item)
+            if self.config.learn_vocabulary and not self.vocabulary.load_error:
+                self._learn_transcripts([item], previous_history)
         if error:
             _notify("识别或文字输入失败", error, critical=True)
         self._restore_state()

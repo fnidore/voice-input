@@ -13,7 +13,7 @@ import os
 import runpy
 import sys
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 datas = []
 binaries = []
@@ -41,6 +41,8 @@ for pkg in ("funasr", "modelscope", "sounddevice", "pynput", "pyperclip"):
 hiddenimports += collect_submodules("funasr")
 hiddenimports += collect_submodules("transformers.models.qwen3_asr")
 hiddenimports += ["sounddevice", "numpy", "core", "gui"]
+# 常用词库的中文分词在本机读取 jieba 的默认词典。
+datas += collect_data_files("jieba", includes=["dict.txt"])
 
 # pynput 在 Linux 通过 python-xlib (Xlib) 访问 X11，属运行时动态导入，
 # PyInstaller 静态分析抓不到，需显式收集，否则打包后报 No module named 'Xlib'

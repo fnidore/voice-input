@@ -243,6 +243,17 @@ QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {P['text_3']}; background: {P['surface_2']}; border-color: {P['border']};
 }}
 
+QTreeWidget#vocabularyTree {{
+    background: {P['surface']}; color: {P['text']}; outline: none;
+    border: 1px solid {P['border_2']}; border-radius: 8px;
+    selection-background-color: {P['accent']}; selection-color: {P['on_accent']};
+}}
+QTreeWidget#vocabularyTree::item {{ padding: 5px 8px; }}
+QTreeWidget#vocabularyTree QHeaderView::section {{
+    background: {P['surface_2']}; color: {P['text_2']}; padding: 6px 8px;
+    border: none; border-bottom: 1px solid {P['border']};
+}}
+
 /* 日志框（mono） */
 QTextEdit[vi="log"] {{
     font-family: {FONT_MONO}; font-size: 12px;

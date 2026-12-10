@@ -35,7 +35,7 @@ jobs:
           pactl info
 
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest pyperclip pynput numpy PySide6 sounddevice Pillow
+        run: python -m pip install --upgrade pip pytest pyperclip pynput numpy PySide6 sounddevice Pillow jieba==0.42.1
 
       - name: Run unit tests
         run: python -m pytest tests/ -q

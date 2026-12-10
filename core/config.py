@@ -71,6 +71,10 @@ class Config:
     # ---- 历史记录 ----
     history_max: int = 20
 
+    # ---- 本机常用词库 ----
+    learn_vocabulary: bool = True
+    use_automatic_hotwords: bool = True
+
     def save(self, path: Path | None = None) -> None:
         target = path or CONFIG_FILE
         self.validate()

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.config import Config
 from core.history import History
+from core.vocabulary import Vocabulary
 from gui.settings_window import SettingsWindow
 
 
@@ -22,7 +23,10 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "save", Mock())
     monkeypatch.setattr(QMessageBox, "information", Mock())
     monkeypatch.setattr(QMessageBox, "warning", Mock())
-    instance = SettingsWindow(Config(), History(path=tmp_path / "history.json"))
+    instance = SettingsWindow(
+        Config(), History(path=tmp_path / "history.json"),
+        vocabulary=Vocabulary(tmp_path / "vocabulary.json"),
+    )
     yield instance
     instance._log_timer.stop()
     instance.close()
@@ -73,6 +77,36 @@ def test_save_includes_hotwords_without_enter(window):
     window.chips_hotwords._input.setText("机械臂 涛涛鱼")
     window._save()
     assert window.config.hotwords == "机械臂 涛涛鱼"
+
+
+def test_search_and_adopt_local_candidate_only_updates_hotwords_on_save(window):
+    window.vocabulary.sync_pinyin(["机械臂", "深度相机"])
+    window.vocabulary_search.setText("机械")
+    assert window.vocabulary_tree.topLevelItemCount() == 1
+    window.vocabulary_tree.topLevelItem(0).setSelected(True)
+    assert window.btn_add_candidates.isEnabled()
+    window.btn_add_candidates.click()
+    assert window.chips_hotwords.words() == ["机械臂"]
+    assert window.config.hotwords == ""
+
+    window.chk_learn_vocabulary.setChecked(False)
+    window._save()
+    assert window.config.hotwords == "机械臂"
+    assert not window.config.learn_vocabulary
+    assert "自动收集已关闭" in window.lbl_vocabulary_status.text()
+
+
+def test_automatic_hotwords_preview_and_preference(window):
+    window.cmb_preset.setCurrentIndex(window.cmb_preset.findData("qwen3_asr"))
+    window.vocabulary.learn_transcripts(["ROS2", "ROS2"])
+    window._save()
+    assert window.config.hotwords == ""
+    assert window.lbl_automatic_hotwords.text() == "自动热词 1 个 · ROS2"
+
+    window.chk_automatic_hotwords.setChecked(False)
+    window._save()
+    assert not window.config.use_automatic_hotwords
+    assert window.lbl_automatic_hotwords.text() == "自动热词已关闭"
 
 
 def test_mic_test_stops_when_window_hides(window, monkeypatch):

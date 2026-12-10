@@ -16,6 +16,7 @@ from datetime import datetime
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -32,6 +33,8 @@ from PySide6.QtWidgets import (
     QSlider,
     QStackedWidget,
     QTextEdit,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +45,7 @@ from core.config import Config, LOG_DIR
 from core.version import __version__
 from core.history import History
 from core.presets import PRESETS, get_preset, model_cache_path
+from core.vocabulary import Vocabulary
 
 from . import line_icons
 from .hotkey_capture import HotkeyCaptureButton
@@ -123,7 +127,9 @@ class SettingsWindow(QDialog):
     _gpuFinished = Signal(str)             # "" = 成功；"cancelled"；其余 = 错误信息
     _deviceResolved = Signal(str)          # 底栏实际设备（后台线程探测）
 
-    def __init__(self, config: Config, history: History, parent=None) -> None:
+    def __init__(
+        self, config: Config, history: History, parent=None, *, vocabulary: Vocabulary | None = None
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Voice Input 设置")
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
@@ -132,6 +138,8 @@ class SettingsWindow(QDialog):
         self.setMinimumSize(920, 670)
         self.config = config
         self.history = history
+        self.vocabulary = vocabulary
+        self._pinyin_status = "等待检查输入法词库"
         self.recorder_for_levels: Recorder | None = None
 
         # ---- 外壳 + 投影 ----
@@ -760,20 +768,140 @@ class SettingsWindow(QDialog):
     def _build_hotwords_page(self) -> QWidget:
         canvas, col = self._page_canvas()
 
-        card = Card("tag", "热词增强", "让识别更倾向这些专有名词")
+        automatic_control = QWidget()
+        automatic_row = QHBoxLayout(automatic_control)
+        automatic_row.setContentsMargins(0, 0, 0, 0)
+        automatic_row.addWidget(field_label("自动热词"))
+        self.chk_automatic_hotwords = ToggleSwitch()
+        self.chk_automatic_hotwords.setAccessibleName("自动使用常用词作为热词")
+        self.chk_automatic_hotwords.setChecked(self.config.use_automatic_hotwords)
+        automatic_row.addWidget(self.chk_automatic_hotwords)
+
+        card = Card("tag", "识别热词", "手动添加的热词优先使用", corner=automatic_control)
         pill_row = QHBoxLayout()
         self.pill_hotword = pill_label("", "pillOk")
         pill_row.addWidget(self.pill_hotword, 0, Qt.AlignLeft)
         pill_row.addStretch(1)
         card.add(pill_row)
 
+        self.lbl_automatic_hotwords = hint_label("")
+        card.add(self.lbl_automatic_hotwords)
+
         self.chips_hotwords = ChipFlow(self.config.hotwords.split())
         card.add(self.chips_hotwords)
         card.add(hint_label("空格分隔可批量添加 · 建议 < 50 个 · 中文请从别处复制后 Ctrl+V 粘贴"))
         col.addWidget(card)
 
+        collection_control = QWidget()
+        collection_row = QHBoxLayout(collection_control)
+        collection_row.setContentsMargins(0, 0, 0, 0)
+        collection_row.addWidget(field_label("自动收集"))
+        self.chk_learn_vocabulary = ToggleSwitch()
+        self.chk_learn_vocabulary.setAccessibleName("自动收集常用词")
+        self.chk_learn_vocabulary.setToolTip("从 Fcitx5 拼音个人词库和语音转写提取候选词")
+        self.chk_learn_vocabulary.setChecked(self.config.learn_vocabulary)
+        collection_row.addWidget(self.chk_learn_vocabulary)
+        library = Card(
+            "tag", "本机常用词", "自动筛选常用词。也可选择词条设为固定热词。",
+            corner=collection_control,
+        )
+        self.lbl_vocabulary_status = hint_label("")
+        library.add(self.lbl_vocabulary_status)
+
+        actions = QHBoxLayout()
+        self.vocabulary_search = QLineEdit()
+        self.vocabulary_search.setPlaceholderText("搜索本机词库")
+        self.vocabulary_search.textChanged.connect(lambda _: self.refresh_vocabulary())
+        actions.addWidget(self.vocabulary_search, 1)
+        self.btn_add_candidates = QPushButton("加入热词")
+        self.btn_add_candidates.clicked.connect(self._add_vocabulary_selection)
+        self.btn_add_candidates.setEnabled(False)
+        actions.addWidget(self.btn_add_candidates)
+        library.add(actions)
+
+        self.vocabulary_tree = QTreeWidget()
+        self.vocabulary_tree.setObjectName("vocabularyTree")
+        self.vocabulary_tree.setHeaderLabels(["词条", "来源", "语音次数"])
+        self.vocabulary_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.vocabulary_tree.setRootIsDecorated(False)
+        self.vocabulary_tree.setUniformRowHeights(True)
+        self.vocabulary_tree.setColumnWidth(0, 250)
+        self.vocabulary_tree.setColumnWidth(1, 125)
+        self.vocabulary_tree.setMinimumHeight(160)
+        self.vocabulary_tree.itemSelectionChanged.connect(self._update_vocabulary_selection)
+        library.add(self.vocabulary_tree)
+        col.addWidget(library)
+        self.refresh_vocabulary()
+
         col.addStretch(1)
         return canvas
+
+    def refresh_vocabulary(self, pinyin_status: str | None = None) -> None:
+        if pinyin_status is not None:
+            self._pinyin_status = pinyin_status
+        query = self.vocabulary_search.text()
+        words = self.vocabulary.candidates(query) if self.vocabulary is not None else []
+
+        # 后台同步后保留仍在列表里的选中项，避免打断正在挑词的操作。
+        selection = {row.text(0) for row in self.vocabulary_tree.selectedItems()}
+        self.vocabulary_tree.clear()
+        for word in words[:100]:
+            sources = []
+            if word.from_pinyin:
+                sources.append("输入法")
+            if word.speech_count:
+                sources.append("语音")
+            count = str(word.speech_count) if word.speech_count else "—"
+            row = QTreeWidgetItem([word.text, "、".join(sources), count])
+            self.vocabulary_tree.addTopLevelItem(row)
+            row.setSelected(word.text in selection)
+
+        status = self._pinyin_status if self.config.learn_vocabulary else "自动收集已关闭"
+        if self.vocabulary is not None and self.vocabulary.load_error:
+            status = "本机词库读取失败，原文件已保留"
+        count_label = f"{len(words)} 个候选"
+        if len(words) > 100:
+            count_label += "（显示前 100 个，可搜索）"
+        self.lbl_vocabulary_status.setText(f"{status} · {count_label}")
+        self._refresh_automatic_hotwords()
+        self._update_vocabulary_selection()
+
+    def _refresh_automatic_hotwords(self) -> None:
+        self.lbl_automatic_hotwords.setToolTip("")
+        if not self.config.use_automatic_hotwords:
+            self.lbl_automatic_hotwords.setText("自动热词已关闭")
+            return
+        if not get_preset(self.config.model_preset).accepts_hotword:
+            self.lbl_automatic_hotwords.setText("当前模型不使用热词")
+            return
+
+        words = self.vocabulary.automatic_hotwords(self.config.hotwords) if self.vocabulary else []
+        if not words:
+            self.lbl_automatic_hotwords.setText("自动热词已开启，等待积累常用词")
+            return
+        preview = "、".join(words[:5])
+        if len(words) > 5:
+            preview += "等"
+        self.lbl_automatic_hotwords.setText(f"自动热词 {len(words)} 个 · {preview}")
+        self.lbl_automatic_hotwords.setToolTip("、".join(words))
+
+    def _update_vocabulary_selection(self) -> None:
+        self.btn_add_candidates.setEnabled(bool(self.vocabulary_tree.selectedItems()))
+
+    def _add_vocabulary_selection(self) -> None:
+        selected = self.vocabulary_tree.selectedItems()
+        if not selected:
+            return
+        self.chips_hotwords._on_enter()
+        words = self.chips_hotwords.words()
+        seen = {word.casefold() for word in words}
+        for row in selected:
+            word = row.text(0)
+            if word.casefold() not in seen:
+                seen.add(word.casefold())
+                words.append(word)
+        self.chips_hotwords.set_words(words)
+        self.vocabulary_tree.clearSelection()
 
     # ================= 历史页 =================
     def _build_history_page(self) -> QWidget:
@@ -916,6 +1044,8 @@ class SettingsWindow(QDialog):
         cfg.play_sound = self.chk_sound.isChecked()
         cfg.sound_volume = self.sld_volume.value() / 100.0
         cfg.show_hud = self.chk_hud.isChecked()
+        cfg.learn_vocabulary = self.chk_learn_vocabulary.isChecked()
+        cfg.use_automatic_hotwords = self.chk_automatic_hotwords.isChecked()
         autostart_new = self.chk_autostart.isChecked()
         cfg.autostart_enabled = autostart_new
 
@@ -942,6 +1072,7 @@ class SettingsWindow(QDialog):
         self.lbl_header_key.setText(cfg.hotkey.upper())
         logger.info("config saved from UI")
         self.configChanged.emit(cfg)
+        self.refresh_vocabulary()
         if autostart_changed:
             self.autostartToggled.emit(autostart_new)
         QMessageBox.information(
